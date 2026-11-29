@@ -1155,44 +1155,6 @@ private fun BilbyApp(
         }
     }
 
-    // 播放合集/系列视频时(含自动连播切集与暂停),自动同步本地合集观看进度。
-    val playingCollectionSource = appAudioState.queue?.source?.takeIf { it.id > 0L }
-    val playingQueueItem = appAudioState.queue?.current
-    LaunchedEffect(playingCollectionSource, playingQueueItem?.bvid) {
-        val source = playingCollectionSource ?: return@LaunchedEffect
-        val item = playingQueueItem ?: return@LaunchedEffect
-        val pos = (playback.currentPositionMillis() ?: 0L).coerceAtLeast(0L)
-        val dur = (item.durationSeconds * 1000L).coerceAtLeast(0L)
-        container.collectionProgressRepository.recordPlay(
-            mid = source.mid,
-            collectionId = source.id,
-            isSeason = source.isSeason,
-            bvid = item.bvid,
-            title = item.title,
-            coverUrl = item.coverUrl,
-            positionMillis = pos,
-            durationMillis = dur,
-        )
-    }
-    LaunchedEffect(playingCollectionSource, playingQueueItem?.bvid, appAudioState.isPlaying) {
-        val source = playingCollectionSource ?: return@LaunchedEffect
-        val item = playingQueueItem ?: return@LaunchedEffect
-        if (!appAudioState.isPlaying) {
-            val pos = (playback.currentPositionMillis() ?: 0L).coerceAtLeast(0L)
-            val dur = (item.durationSeconds * 1000L).coerceAtLeast(0L)
-            if (pos > 0L) {
-                container.collectionProgressRepository.updatePosition(
-                    mid = source.mid,
-                    collectionId = source.id,
-                    isSeason = source.isSeason,
-                    bvid = item.bvid,
-                    positionMillis = pos,
-                    durationMillis = dur,
-                )
-            }
-        }
-    }
-
     CompositionLocalProvider(LocalQueueActions provides queueMenuActions) {
     Box(
         modifier = Modifier
@@ -3389,6 +3351,7 @@ private fun SettingsPageRoute(
                 onOpenBlacklist = onOpenBlacklist,
                 onOpenExcludedFeed = { onOpenSection(SettingsSection.ExcludedFeed) },
                 onDanmakusArchiveChange = vm::setDanmakusArchive,
+                onClearCollectionProgress = vm::clearCollectionProgress,
                 onBack = onBack,
             )
         }
@@ -3436,6 +3399,7 @@ private fun rememberSettingsViewModel(container: AppContainer): SettingsViewMode
                 container.historyRepository,
                 container.persistScope,
                 followRepository = container.followRepository,
+                collectionProgressStore = container.collectionProgressStore,
             )
         }
     },
@@ -4574,11 +4538,11 @@ private fun CollectionRoute(
         factory = viewModelFactory {
             initializer {
                 CollectionViewModel(
-                    key.mid,
-                    key.id,
-                    key.isSeason,
-                    container.spaceRepository,
-                    container.collectionProgressRepository,
+                    mid = key.mid,
+                    id = key.id,
+                    isSeason = key.isSeason,
+                    repository = container.spaceRepository,
+                    progressStore = container.collectionProgressStore,
                 )
             }
         },
@@ -4586,29 +4550,36 @@ private fun CollectionRoute(
     val state by vm.state.collectAsStateWithLifecycle()
     CollectionScreen(
         title = key.name,
+        isSeason = key.isSeason,
         state = state,
         onBack = onBack,
         onLoadMore = { vm.loadMore() },
         onRefresh = vm::refresh,
-        onResumeBvid = { resumeBvid ->
-            val index = state.items.indexOfFirst { it.bvid == resumeBvid }
-            val page = if (index >= 0) index / SpaceRepository.COLLECTION_PAGE_SIZE + 1 else 1
-            onVideoClick(resumeBvid, QueueContext.Collection(key.mid, key.id, key.isSeason, key.name, page))
-        },
         onVideoClick = { item ->
             val index = state.items.indexOf(item).coerceAtLeast(0)
             val page = index / SpaceRepository.COLLECTION_PAGE_SIZE + 1
-            container.persistScope.launch {
-                container.collectionProgressRepository.recordPlay(
-                    mid = key.mid,
-                    collectionId = key.id,
-                    isSeason = key.isSeason,
-                    bvid = item.bvid,
-                    title = item.title,
-                    coverUrl = item.coverUrl,
+            vm.rememberOrder(item.bvid, index)
+            onVideoClick(item.bvid, QueueContext.Collection(key.mid, key.id, key.isSeason, key.name, page))
+        },
+        onResumeClick = { action ->
+            if (action.cid != 0L || action.fallbackPositionMillis > 0L) {
+                container.partRequest.requestResume(
+                    bvid = action.bvid,
+                    cid = action.cid,
+                    fallbackPositionMillis = action.fallbackPositionMillis,
                 )
             }
-            onVideoClick(item.bvid, QueueContext.Collection(key.mid, key.id, key.isSeason, key.name, page))
+            val loadedIndex = state.items.indexOfFirst { it.bvid == action.bvid }
+            val anchorPage = if (loadedIndex >= 0) {
+                loadedIndex / SpaceRepository.COLLECTION_PAGE_SIZE + 1
+            } else {
+                dev.bilby.data.computeCollectionAnchorPage(
+                    defaultOrderIndex = action.defaultOrderIndex,
+                    totalCount = state.total.takeIf { it > 0 } ?: action.totalCount,
+                    reversed = false,
+                )
+            }
+            onVideoClick(action.bvid, QueueContext.Collection(key.mid, key.id, key.isSeason, key.name, anchorPage))
         },
     )
 }

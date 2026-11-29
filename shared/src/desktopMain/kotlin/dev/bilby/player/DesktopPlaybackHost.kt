@@ -5,6 +5,8 @@ import dev.bilby.BiliLog
 import dev.bilby.BvidCodec
 import dev.bilby.api.BiliConstants
 import dev.bilby.api.BiliResult
+import dev.bilby.data.CollectionKey
+import dev.bilby.data.CollectionPlaybackTarget
 import dev.bilby.data.OpenedQueue
 import dev.bilby.data.PlayEndMode
 import dev.bilby.data.PlayInfo
@@ -14,6 +16,8 @@ import dev.bilby.data.QueueOrder
 import dev.bilby.data.QueueSource
 import dev.bilby.data.SettingsStore
 import dev.bilby.data.decodeQueueContext
+import dev.bilby.data.resolveCollectionTargets
+import dev.bilby.data.resolveEffectiveResumeMillis
 import dev.bilby.data.resumeAtMillisFor
 import dev.bilby.elapsedRealtimeMillis
 import dev.bilby.getString
@@ -114,6 +118,7 @@ class DesktopPlaybackHost(
     private var loadJob: Job? = null
     private var tickJob: Job? = null
     private var progressSession: ProgressSession? = null
+    private var historyPauseProbeStarted = false
 
     /**
      * 当前装进 mpv 的是哪一条(mediaId)、哪一 P。取流回来、打开之前置上,见 [loadCurrent]。
@@ -485,25 +490,33 @@ class DesktopPlaybackHost(
             return
         }
         // 指名在入口取走,理由见 [PartRequest]。
-        val requestedCid = container().partRequest.consume(bvid)
+        val startHint = container().partRequest.consumeHint(bvid)
+        val requestedCid = startHint.cid
+        val fallbackStartMillis = startHint.fallbackPositionMillis.takeIf { it > 0L }
 
         val live = liveFrame
         if (live?.id == frameId) {
-            resumeFrame(live, bvid, requestedCid)
+            resumeFrame(live, bvid, requestedCid, fallbackStartMillis)
             return
         }
         val context = decodeQueueContext(command.queueContext) ?: QueueContext.Affiliation
         suspendLiveFrame()
         val frame = frames.getOrPut(frameId) { Frame(frameId, context) }
         val snapshot = frame.snapshot
-        if (snapshot != null) restoreFrame(frame, snapshot) else openFrame(frame, bvid, requestedCid)
+        if (snapshot != null) restoreFrame(frame, snapshot) else openFrame(frame, bvid, requestedCid, fallbackStartMillis)
     }
 
     /** 回到了活帧那一页。不续播,理由见 Android 的 resumeFrame;云端进度在这里核对。 */
-    private fun resumeFrame(frame: Frame, bvid: String, requestedCid: Long) {
+    private fun resumeFrame(frame: Frame, bvid: String, requestedCid: Long, fallbackStartMillis: Long?) {
         val current = queue.current?.bvid
         if (current != null) {
-            if (current == bvid && requestedCid != 0L && requestedCid != loadedCid) playPart(requestedCid)
+            if (current == bvid) {
+                if (requestedCid != 0L && requestedCid != loadedCid) {
+                    playPart(requestedCid, fallbackStartMillis ?: 0L)
+                } else if (fallbackStartMillis != null && (player?.observedPositionMillis ?: 0L) < 1_000L) {
+                    handle?.seekTo(fallbackStartMillis)
+                }
+            }
             reconcileCloudProgress(current)
         }
         publishState()
@@ -560,14 +573,27 @@ class DesktopPlaybackHost(
     }
 
     /** 新的一帧:先装一份只有这条的临时队列并立刻起播,来源由 [enrichFrame] 在后台补上。 */
-    private fun openFrame(frame: Frame, bvid: String, requestedCid: Long) {
+    private fun openFrame(frame: Frame, bvid: String, requestedCid: Long, fallbackStartMillis: Long?) {
         if (frame.anchorBvid.isEmpty()) frame.anchorBvid = bvid
         frameOrderTouched = false
         queue.order = defaultOrder
         val temporary = QueueItem(bvid = bvid, title = "", upName = "", coverUrl = "", durationSeconds = 0)
-        val kept = replaceQueue(listOf(temporary), 0, requestedCid, startMillis = null, playWhenReady = true)
+        val kept = replaceQueue(
+            items = listOf(temporary),
+            index = 0,
+            requestedCid = requestedCid,
+            startMillis = null,
+            playWhenReady = true,
+            fallbackStartMillis = fallbackStartMillis,
+        )
         liveFrame = frame
-        if (kept && requestedCid != 0L && requestedCid != loadedCid) playPart(requestedCid)
+        if (kept) {
+            if (requestedCid != 0L && requestedCid != loadedCid) {
+                playPart(requestedCid, fallbackStartMillis ?: 0L)
+            } else if (fallbackStartMillis != null && (player?.observedPositionMillis ?: 0L) < 1_000L) {
+                handle?.seekTo(fallbackStartMillis)
+            }
+        }
         enrichFrame(frame, bvid)
     }
 
@@ -583,11 +609,17 @@ class DesktopPlaybackHost(
         requestedCid: Long,
         startMillis: Long?,
         playWhenReady: Boolean,
+        fallbackStartMillis: Long? = null,
     ): Boolean {
         val current = queue.current
         if (liveRoom != null || current == null || current.bvid != items[index].bvid) {
             setQueue(items, index)
-            loadCurrent(playWhenReady = playWhenReady, requestedCid = requestedCid, startMillis = startMillis)
+            loadCurrent(
+                playWhenReady = playWhenReady,
+                requestedCid = requestedCid,
+                startMillis = startMillis,
+                fallbackStartMillis = fallbackStartMillis,
+            )
             return false
         }
         queue.set(items.toMutableList().also { it[index] = current }, index)
@@ -982,7 +1014,12 @@ class DesktopPlaybackHost(
      * 旧的会话先定格关掉;同一条重来时旧的流留在 mpv 里接着放,到新的流打开的那一刻才换下,
      * 切清晰度因此没有静音的空档。
      */
-    private fun loadCurrent(playWhenReady: Boolean, requestedCid: Long = 0L, startMillis: Long? = null) {
+    private fun loadCurrent(
+        playWhenReady: Boolean,
+        requestedCid: Long = 0L,
+        startMillis: Long? = null,
+        fallbackStartMillis: Long? = null,
+    ) {
         val player = player ?: return
         val item = queue.current ?: return
         loadJob?.cancel()
@@ -995,7 +1032,11 @@ class DesktopPlaybackHost(
         publishState()
         val live = liveRoom
         loadJob = scope.launch {
-            val resolved = if (live != null) resolveLive(live) else resolveVideo(item.bvid, requestedCid, startMillis)
+            val resolved = if (live != null) {
+                resolveLive(live)
+            } else {
+                resolveVideo(item.bvid, requestedCid, startMillis, fallbackStartMillis)
+            }
             if (resolved == null) {
                 pendingPlayWhenReady = null
                 return@launch
@@ -1049,7 +1090,12 @@ class DesktopPlaybackHost(
     )
 
     /** 视频那一支:放哪一 P 交给 [LoadResolver],取流的画质按 Android 的同一套次序。失败时返回 null。 */
-    private suspend fun resolveVideo(bvid: String, requestedCid: Long, startMillis: Long?): Resolved? {
+    private suspend fun resolveVideo(
+        bvid: String,
+        requestedCid: Long,
+        startMillis: Long?,
+        fallbackStartMillis: Long?,
+    ): Resolved? {
         val app = container()
         val cid = when (val plan = loadResolver.resolve(bvid, requestedCid)) {
             is LoadPlan.Online -> plan.cid
@@ -1079,7 +1125,13 @@ class DesktopPlaybackHost(
         return Resolved(
             source = StreamSource(info.streams.videoUrl, info.streams.audioUrl),
             cid = cid,
-            startMillis = startMillis ?: info.resumeAtMillisFor(cid),
+            startMillis = resolveEffectiveResumeMillis(
+                explicitOverrideMillis = startMillis,
+                cloudOrLocalStartMillis = info.resumeAtMillisFor(cid),
+                fallbackResumeMillis = fallbackStartMillis,
+                durationMillis = info.durationMillis,
+                finishedThresholdMillis = info.finishedThresholdMillis,
+            ),
             playInfo = info,
             // 实际选中的那一档,不是请求的那一档,见 Android 的 resolveOnlineStream。
             quality = info.streams.qualityId,
@@ -1361,7 +1413,73 @@ class DesktopPlaybackHost(
         if (aid <= 0) return
         val app = container()
         val reporter = app.heartbeatReporter
-        val session = ProgressSession(aid, cid) { playedTimeSeconds, finished, onConfirmed ->
+        if (app.historyRepository.lastKnownPaused == null && !historyPauseProbeStarted) {
+            historyPauseProbeStarted = true
+            scope.launch { app.historyRepository.isPaused() }
+        }
+        fun resolveTargets(): List<CollectionPlaybackTarget> {
+            val frame = liveFrame
+            val detached = frame?.detached == true
+            val currentItem = queue.current?.takeIf { it.bvid == bvid }
+            val pos = if (frame != null && !detached) queue.sourcePosition else null
+            val total = if (frame != null && !detached) queue.sourceTotal else null
+            return resolveCollectionTargets(
+                bvid = bvid,
+                cachedDetail = app.videoRepository.cachedVideoDetail(bvid),
+                frameContext = frame?.context,
+                frameSource = frame?.source,
+                sourcePosition = pos,
+                sourceTotal = total,
+                detached = detached,
+                fallbackTitle = currentItem?.title.orEmpty(),
+            )
+        }
+        var cachedTargets = resolveTargets()
+        val fallbackDurationMillis = playInfo?.durationMillis?.takeIf { it > 0L }
+            ?: queue.current?.takeIf { it.bvid == bvid }?.durationSeconds?.takeIf { it > 0L }?.times(1000L)
+            ?: 0L
+        val session = ProgressSession(
+            aid = aid,
+            cid = cid,
+            onProgressRecorded = { positionMillis, durationMillis, completed ->
+                val latest = resolveTargets()
+                if (latest.isNotEmpty()) {
+                    val merged = LinkedHashMap<CollectionKey, CollectionPlaybackTarget>()
+                    cachedTargets.forEach { merged[CollectionKey(it.isSeason, it.id)] = it }
+                    latest.forEach { target ->
+                        val key = CollectionKey(target.isSeason, target.id)
+                        val prev = merged[key]
+                        merged[key] = target.copy(
+                            defaultOrderIndex = target.defaultOrderIndex ?: prev?.defaultOrderIndex,
+                            totalCount = target.totalCount.takeIf { it > 0 } ?: prev?.totalCount ?: 0,
+                            title = target.title.ifBlank { prev?.title.orEmpty() },
+                        )
+                    }
+                    cachedTargets = merged.values.toList()
+                }
+                val targets = cachedTargets
+                if (targets.isEmpty()) return@ProgressSession
+                val effectiveDuration = durationMillis.takeIf { it > 0L }
+                    ?: playInfo?.durationMillis?.takeIf { it > 0L }
+                    ?: fallbackDurationMillis
+                app.persistScope.launch {
+                    targets.forEach { target ->
+                        app.collectionProgressStore.recordProgress(
+                            isSeason = target.isSeason,
+                            id = target.id,
+                            bvid = bvid,
+                            cid = cid,
+                            title = target.title,
+                            positionMillis = positionMillis,
+                            durationMillis = effectiveDuration,
+                            completed = completed,
+                            defaultOrderIndex = target.defaultOrderIndex,
+                            totalCount = target.totalCount,
+                        )
+                    }
+                }
+            },
+        ) { playedTimeSeconds, finished, onConfirmed ->
             reporter.report(aid, cid, bvid, playedTimeSeconds, finished) { scope.launch { onConfirmed() } }
         }
         progressSession = session

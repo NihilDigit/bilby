@@ -1,12 +1,17 @@
 package dev.bilby.ui.space
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
@@ -17,35 +22,43 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MediumFlexibleTopAppBar
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.bilby.api.BiliResult
 import dev.bilby.appendDistinctBy
-import dev.bilby.data.CollectionProgressRepository
+import dev.bilby.data.CollectionProgress
+import dev.bilby.data.CollectionProgressStore
 import dev.bilby.data.SpaceRepository
 import dev.bilby.data.SpaceVideoItem
-import dev.bilby.data.db.CollectionProgressEntity
+import dev.bilby.data.computeDefaultOrderIndex
 import dev.bilby.formatDurationMillis
+import dev.bilby.parseDurationSeconds
 import dev.bilby.resources.*
 import dev.bilby.stringResource
 import dev.bilby.ui.CaptionDragHeight
 import dev.bilby.ui.LocalWindowCaption
 import dev.bilby.ui.components.BilbyTooltip
+import dev.bilby.ui.components.MetaSeparator
 import dev.bilby.ui.components.RefreshBox
 import dev.bilby.ui.components.TopBarRefreshButton
 import dev.bilby.ui.errorTextRes
 import dev.bilby.ui.padScaffoldExceptBottom
 import dev.bilby.ui.rememberCaptionSlot
+import dev.bilby.ui.theme.Dimens
 import dev.bilby.ui.theme.Spacing
+import dev.bilby.ui.theme.interactiveCard
 import dev.bilby.ui.theme.tabular
 import dev.bilby.ui.windowDragArea
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,14 +73,22 @@ data class CollectionUiState(
     val items: List<SpaceVideoItem> = emptyList(),
     val page: Int = 1,
     val total: Int = 0,
+    val progress: CollectionProgress? = null,
     val loading: Boolean = false,
     val appending: Boolean = false,
     val refreshing: Boolean = false,
     val hasMore: Boolean = true,
     val error: String? = null,
     val errorRes: StringResource? = null,
-    val lastProgress: CollectionProgressEntity? = null,
-    val watchedBvids: Set<String> = emptySet(),
+)
+
+@Immutable
+data class CollectionResumeAction(
+    val bvid: String,
+    val cid: Long,
+    val fallbackPositionMillis: Long,
+    val defaultOrderIndex: Int?,
+    val totalCount: Int,
 )
 
 /**
@@ -78,7 +99,7 @@ class CollectionViewModel(
     private val id: Long,
     private val isSeason: Boolean,
     private val repository: SpaceRepository,
-    private val progressRepository: CollectionProgressRepository? = null,
+    private val progressStore: CollectionProgressStore? = null,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(CollectionUiState())
@@ -89,18 +110,26 @@ class CollectionViewModel(
 
     init {
         loadMore()
-        progressRepository?.let { repo ->
+        progressStore?.let { store ->
             viewModelScope.launch {
-                repo.observeProgress(mid, id, isSeason).collect { progress ->
-                    _state.update { it.copy(lastProgress = progress) }
-                }
-            }
-            viewModelScope.launch {
-                repo.observeWatchedBvids(mid, id, isSeason).collect { watched ->
-                    _state.update { it.copy(watchedBvids = watched) }
+                store.observe(isSeason, id).collect { progress ->
+                    _state.update { it.copy(progress = progress) }
                 }
             }
         }
+    }
+
+    fun rememberOrder(bvid: String, displayIndex: Int) {
+        val current = _state.value
+        val total = current.total.takeIf { it > 0 } ?: current.items.size
+        val defaultIdx = computeDefaultOrderIndex(displayIndex, total, reversed = false)
+        progressStore?.rememberEpisodeOrder(
+            isSeason = isSeason,
+            id = id,
+            bvid = bvid,
+            defaultOrderIndex = defaultIdx,
+            totalCount = total,
+        )
     }
 
     fun refresh() {
@@ -162,18 +191,31 @@ class CollectionViewModel(
 @Composable
 fun CollectionScreen(
     title: String,
+    isSeason: Boolean,
     state: CollectionUiState,
     onBack: () -> Unit,
     onLoadMore: () -> Unit,
     onRefresh: () -> Unit,
     onVideoClick: (SpaceVideoItem) -> Unit,
-    onResumeBvid: ((String) -> Unit)? = null,
+    onResumeClick: ((CollectionResumeAction) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val totalCount = state.total.takeIf { it > 0 } ?: state.items.size
-    val subtitle = if (totalCount > 0) stringResource(Res.string.collection_total_count, totalCount) else null
+    val progress = state.progress
+    val watchedCount = progress?.watchedBvids?.size ?: 0
+    val subtitle = buildString {
+        if (totalCount > 0) append(stringResource(Res.string.collection_total_count, totalCount))
+        if (watchedCount > 0) {
+            if (isNotEmpty()) append(MetaSeparator)
+            append(stringResource(Res.string.collection_watched_count, watchedCount))
+        }
+    }.takeIf { it.isNotEmpty() }
     val errorText = state.errorRes?.let { stringResource(it) } ?: state.error
+
+    val resumeTarget = remember(progress, state.items, totalCount, isSeason) {
+        progress?.let { resolveCollectionResumeTarget(it, state.items, isSeason, totalCount) }
+    }
 
     Scaffold(
         modifier = modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -234,7 +276,6 @@ fun CollectionScreen(
             onRefresh = onRefresh,
             modifier = Modifier.fillMaxSize().padScaffoldExceptBottom(padding),
         ) {
-            val progress = state.lastProgress
             VideoListTab(
                 items = state.items,
                 appending = state.appending,
@@ -244,15 +285,29 @@ fun CollectionScreen(
                 emptyText = stringResource(Res.string.space_empty_collection_detail),
                 onLoadMore = onLoadMore,
                 onVideoClick = onVideoClick,
-                lastWatchedBvid = progress?.lastBvid,
-                watchedBvids = state.watchedBvids,
-                header = if (progress != null && onResumeBvid != null) {
+                header = if (resumeTarget != null && onResumeClick != null) {
                     {
-                        CollectionContinueBanner(
-                            progress = progress,
-                            onClick = { onResumeBvid(progress.lastBvid) },
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = Spacing.Hair, bottom = Spacing.Tight),
+                        ) {
+                            CollectionContinueBanner(
+                                target = resumeTarget,
+                                onClick = { onResumeClick(resumeTarget.action) },
+                            )
+                        }
                     }
+                } else {
+                    null
+                },
+                itemMeta = if (progress != null) {
+                    { item -> collectionItemMeta(item, progress) }
+                } else {
+                    null
+                },
+                itemProgressFraction = if (progress != null) {
+                    { item -> collectionItemProgressFraction(item, progress) }
                 } else {
                     null
                 },
@@ -262,49 +317,176 @@ fun CollectionScreen(
     }
 }
 
+private enum class ContinueBadgeKind {
+    InProgress,
+    NextEpisode,
+    Finished,
+}
+
+private data class ResolvedContinueTarget(
+    val title: String,
+    val badgeKind: ContinueBadgeKind,
+    val positionMillis: Long,
+    val action: CollectionResumeAction,
+)
+
+private fun resolveCollectionResumeTarget(
+    progress: CollectionProgress,
+    items: List<SpaceVideoItem>,
+    isSeason: Boolean,
+    totalCount: Int,
+): ResolvedContinueTarget {
+    val effectiveTotal = totalCount.takeIf { it > 0 } ?: progress.totalCount
+    if (!progress.completed) {
+        return ResolvedContinueTarget(
+            title = progress.lastTitle.ifBlank { progress.lastBvid },
+            badgeKind = ContinueBadgeKind.InProgress,
+            positionMillis = progress.positionMillis,
+            action = CollectionResumeAction(
+                bvid = progress.lastBvid,
+                cid = progress.lastCid,
+                fallbackPositionMillis = progress.positionMillis,
+                defaultOrderIndex = progress.defaultOrderIndex,
+                totalCount = effectiveTotal,
+            ),
+        )
+    }
+
+    val lastIdx = items.indexOfFirst { it.bvid == progress.lastBvid }
+    val nextEpisode = if (lastIdx >= 0) {
+        if (isSeason) {
+            items.drop(lastIdx + 1).firstOrNull { it.bvid !in progress.watchedBvids }
+        } else {
+            items.take(lastIdx).lastOrNull { it.bvid !in progress.watchedBvids }
+        }
+    } else {
+        null
+    }
+
+    if (nextEpisode != null) {
+        val nextIdx = items.indexOfFirst { it.bvid == nextEpisode.bvid }
+        return ResolvedContinueTarget(
+            title = nextEpisode.title.ifBlank { nextEpisode.bvid },
+            badgeKind = ContinueBadgeKind.NextEpisode,
+            positionMillis = 0L,
+            action = CollectionResumeAction(
+                bvid = nextEpisode.bvid,
+                cid = 0L,
+                fallbackPositionMillis = 0L,
+                defaultOrderIndex = computeDefaultOrderIndex(nextIdx, effectiveTotal, reversed = false),
+                totalCount = effectiveTotal,
+            ),
+        )
+    }
+
+    return ResolvedContinueTarget(
+        title = progress.lastTitle.ifBlank { progress.lastBvid },
+        badgeKind = ContinueBadgeKind.Finished,
+        positionMillis = 0L,
+        action = CollectionResumeAction(
+            bvid = progress.lastBvid,
+            cid = 0L,
+            fallbackPositionMillis = 0L,
+            defaultOrderIndex = progress.defaultOrderIndex,
+            totalCount = effectiveTotal,
+        ),
+    )
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun CollectionContinueBanner(
-    progress: CollectionProgressEntity,
+    target: ResolvedContinueTarget,
     onClick: () -> Unit,
 ) {
-    val subtitle = if (progress.lastPositionMillis > 0L) {
-        stringResource(Res.string.collection_continue_progress, formatDurationMillis(progress.lastPositionMillis))
-    } else {
-        stringResource(Res.string.collection_continue_recent)
+    val statusDetail = when (target.badgeKind) {
+        ContinueBadgeKind.InProgress -> if (target.positionMillis > 0L) {
+            stringResource(Res.string.collection_continue_progress, formatDurationMillis(target.positionMillis))
+        } else {
+            ""
+        }
+
+        ContinueBadgeKind.NextEpisode -> stringResource(Res.string.collection_continue_next)
+        ContinueBadgeKind.Finished -> stringResource(Res.string.collection_continue_finished)
     }
-    Surface(
-        onClick = onClick,
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+    val heading = stringResource(Res.string.collection_continue_watching)
+    val labelLine = if (statusDetail.isNotEmpty()) "$heading$MetaSeparator$statusDetail" else heading
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Cozy),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = Spacing.Tight),
+            .heightIn(min = Dimens.MinTouchTarget)
+            .interactiveCard(
+                shape = MaterialTheme.shapes.large,
+                baseColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                hoverColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            )
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = Spacing.Comfortable, vertical = Spacing.Cozy),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Spacing.Cozy),
-            modifier = Modifier.padding(horizontal = Spacing.Comfortable, vertical = Spacing.Cozy),
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(ContinueIconSize)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primaryContainer),
         ) {
             Icon(
                 imageVector = Icons.Filled.PlayArrow,
                 contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
             )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "${stringResource(Res.string.collection_continue_watching)}  $subtitle",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = progress.lastTitle.ifBlank { progress.lastBvid },
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+        }
+        Column(
+            verticalArrangement = Arrangement.spacedBy(Spacing.Hair / 2),
+            modifier = Modifier.weight(1f),
+        ) {
+            Text(
+                text = labelLine,
+                style = MaterialTheme.typography.labelMedium.tabular,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = target.title,
+                style = MaterialTheme.typography.bodyLargeEmphasized,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
+
+@Composable
+private fun collectionItemMeta(item: SpaceVideoItem, progress: CollectionProgress): String? {
+    if (item.bvid in progress.watchedBvids) {
+        return stringResource(Res.string.history_finished)
+    }
+    val episodePos = progress.episodePositions[item.bvid]?.positionMillis
+        ?: progress.positionMillis.takeIf { item.bvid == progress.lastBvid && !progress.completed }
+        ?: 0L
+    if (episodePos > 0L) {
+        return stringResource(Res.string.history_progress, formatDurationMillis(episodePos))
+    }
+    return null
+}
+
+private fun collectionItemProgressFraction(item: SpaceVideoItem, progress: CollectionProgress): Float? {
+    if (item.bvid in progress.watchedBvids) return 1f
+    val ep = progress.episodePositions[item.bvid]
+    val pos = ep?.positionMillis
+        ?: progress.positionMillis.takeIf { item.bvid == progress.lastBvid && !progress.completed }
+        ?: return null
+    if (pos <= 0L) return null
+    val durationMillis = ep?.durationMillis?.takeIf { it > 0L }
+        ?: progress.durationMillis.takeIf { item.bvid == progress.lastBvid && it > 0L }
+        ?: parseDurationSeconds(item.durationText).takeIf { it > 0L }?.times(1000L)
+        ?: return null
+    return (pos.toFloat() / durationMillis.toFloat()).coerceIn(0f, 1f)
+}
+
+private val ContinueIconSize = 36.dp

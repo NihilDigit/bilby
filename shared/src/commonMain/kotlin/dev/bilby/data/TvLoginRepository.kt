@@ -41,6 +41,7 @@ class TvLoginRepository(
     private val client: BiliClient,
     private val settings: SettingsStore,
     private val fingerprint: DeviceFingerprint,
+    private val collectionProgressStore: CollectionProgressStore? = null,
 ) {
 
     val credentials: Flow<Credentials> = settings.credentials
@@ -109,6 +110,7 @@ class TvLoginRepository(
     suspend fun logout() {
         settings.clearCredentials()
         fingerprint.clearSession()
+        collectionProgressStore?.clearAll()
     }
 
     /**

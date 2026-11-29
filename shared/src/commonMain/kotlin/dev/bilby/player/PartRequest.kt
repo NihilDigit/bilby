@@ -18,26 +18,55 @@ package dev.bilby.player
  * 写在导航发生之前、读在装载解析时,两处都在主线程,但服务的解析跑在自己的协程上,所以
  * 加锁而不是靠时序。
  */
+/**
+ * 打开视频时的一次性起播线索：可选分 P 指名与可选本机续播兜底位置。
+ */
+data class PlaybackStartHint(
+    val cid: Long = 0L,
+    val fallbackPositionMillis: Long = 0L,
+)
+
 class PartRequest {
 
     private val lock = Any()
     private var bvid: String? = null
-    private var cid: Long = 0
+    private var cid: Long = 0L
+    private var fallbackPositionMillis: Long = 0L
 
     /** 记下"这一次要放这条视频的这一 P"。同一时刻只留最后一次,先前没被取走的那条作废。 */
     fun request(bvid: String, cid: Long) {
+        requestResume(bvid = bvid, cid = cid, fallbackPositionMillis = 0L)
+    }
+
+    /**
+     * 记下一次性起播分 P 与/或本地续播兜底位置（用于合集「继续观看」在云端进度缺失或落后时精准起播）。
+     */
+    fun requestResume(bvid: String, cid: Long = 0L, fallbackPositionMillis: Long = 0L) {
+        val safeCid = cid.coerceAtLeast(0L)
+        val safePos = fallbackPositionMillis.coerceAtLeast(0L)
         synchronized(lock) {
-            this.bvid = bvid.takeIf { cid != 0L }
-            this.cid = cid
+            if (bvid.isBlank() || (safeCid == 0L && safePos == 0L)) {
+                this.bvid = null
+                this.cid = 0L
+                this.fallbackPositionMillis = 0L
+            } else {
+                this.bvid = bvid
+                this.cid = safeCid
+                this.fallbackPositionMillis = safePos
+            }
         }
     }
 
-    /** 取走这条视频的指名,没有则 0。**取完即弃**,同一次指名不会生效第二次。 */
-    fun consume(bvid: String): Long = synchronized(lock) {
-        if (this.bvid != bvid) return 0
-        val requested = cid
+    /** 取走这条视频的指名分 P,没有则 0。**取完即弃**,同一次指名不会生效第二次。 */
+    fun consume(bvid: String): Long = consumeHint(bvid).cid
+
+    /** 取走这条视频的一次性起播线索（分 P 与续播兜底位置），**取完即弃**。 */
+    fun consumeHint(bvid: String): PlaybackStartHint = synchronized(lock) {
+        if (this.bvid != bvid) return PlaybackStartHint()
+        val hint = PlaybackStartHint(cid = cid, fallbackPositionMillis = fallbackPositionMillis)
         this.bvid = null
-        this.cid = 0
-        requested
+        this.cid = 0L
+        this.fallbackPositionMillis = 0L
+        hint
     }
 }

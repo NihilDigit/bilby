@@ -44,6 +44,11 @@ class ProgressSession(
     val aid: Long,
     val cid: Long,
     /**
+     * 每次有效进度触发上报时同步回调（天然跳过 0 秒起播并融合 PBP 片尾完播判定），
+     * 供服务层向本地合集进度存储下沉采集。
+     */
+    private val onProgressRecorded: ((positionMillis: Long, durationMillis: Long, completed: Boolean) -> Unit)? = null,
+    /**
      * [finished] 为真时发 `played_time=-1`,见 [dev.bilby.data.HeartbeatReporter]。
      *
      * [onConfirmed] 由上报方在服务端确认之后回调,会话据此记下 [reported] 里那个"确认过的"
@@ -189,6 +194,7 @@ class ProgressSession(
         report(seconds, completed) {
             reported = reported?.copy(confirmedSeconds = seconds)
         }
+        onProgressRecorded?.invoke(positionMillis.coerceAtLeast(0L), durationMillis, completed)
     }
 
     companion object {
