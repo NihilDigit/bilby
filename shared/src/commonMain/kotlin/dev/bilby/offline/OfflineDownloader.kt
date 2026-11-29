@@ -148,8 +148,12 @@ class OfflineDownloader(
      * 串行化队列控制操作(入队/暂停/继续/重试/删除/清空),避免连续点击"暂停→继续"或"入队→清空"
      * 时两条控制协程交错写盘或互相覆盖状态。下载子协程 [runOne] 绝不获取此锁,故 [cancelAndJoin]
      * 不会死锁。
+     *
+     * 构造时直接置为已锁定(`locked = true`),由 [init] 启动恢复协程在 `finally` 中解锁,确保构造后
+     * 立刻调用的 [enqueue]/[pause] 严格排在盘上残留恢复之后,不会在多线程调度下抢先落盘再被当成
+     * 上次异常中断项误判为 [OfflineStatus.Failed]。
      */
-    private val controlMutex = Mutex()
+    private val controlMutex = Mutex(locked = true)
 
     private val nextTicket = java.util.concurrent.atomic.AtomicLong(0)
 
@@ -189,8 +193,9 @@ class OfflineDownloader(
     private val activeTickets = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     init {
-        scope.launch {
-            controlMutex.withLock {
+        @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+        scope.launch(start = CoroutineStart.ATOMIC) {
+            try {
                 // 先扫无主文件再读列表。**顺序不能反** —— 扫的判据正是"列表里认不认得它",
                 // 而这一刻还没有任何一条在下,不存在扫到一半正好在写的情形(见 sweepOrphans)。
                 store.sweepOrphans()
@@ -205,6 +210,8 @@ class OfflineDownloader(
                 // 然后接着下,不等人点(PiliPlus 同样把没下完的读回等待队列)。进程被杀不是用户的
                 // 决定,排进去的东西该下完。**只接被打断的,不碰已暂停与真失败的**。
                 enqueueInternal(interrupted.map { it.toRequest() })
+            } finally {
+                controlMutex.unlock()
             }
             backfillLegacyMetadata()
         }
