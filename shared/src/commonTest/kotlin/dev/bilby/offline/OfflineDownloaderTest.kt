@@ -13,8 +13,18 @@ import dev.bilby.data.SettingsStore
 import dev.bilby.data.VideoRepository
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.request.HttpRequestData
+import io.ktor.client.request.HttpResponseData
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.utils.io.ByteChannel
+import io.ktor.utils.io.writeFully
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -30,6 +40,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -63,13 +74,25 @@ class OfflineDownloaderTest {
         store: OfflineStore,
         hasNetwork: () -> Boolean = { false },
         awaitNetwork: suspend () -> Unit = { CompletableDeferred<Unit>().await() },
+        handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData = {
+            respond(
+                content = """{"code":-404,"message":"mock"}""",
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+            )
+        },
     ): OfflineDownloader {
         val prefs = FakePreferencesDataStore()
-        val http = HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) })
+        val http = HttpClient(MockEngine(handler)) {
+            expectSuccess = false
+            install(ContentNegotiation) {
+                json(json)
+            }
+        }
         val client = BiliClient(
             http = http,
             settings = SettingsStore(prefs),
-            wbiSigner = WbiSigner { WbiKeys("img", "sub") },
+            wbiSigner = WbiSigner { WbiKeys("0".repeat(32), "1".repeat(32)) },
             fingerprint = DeviceFingerprint(FingerprintStore(prefs), http, json),
         )
         return OfflineDownloader(
@@ -85,6 +108,43 @@ class OfflineDownloaderTest {
             diskFullReason = { "存储空间不足" },
         )
     }
+
+    private fun playUrlJson(
+        videoBandwidth: Long,
+        durationSeconds: Int = 10,
+        audioUrl: String = "https://cdn.bilivideo.com/audio.m4s",
+        videoUrl: String = "https://cdn.bilivideo.com/video.m4s",
+    ): String = """
+        {
+          "code": 0,
+          "message": "0",
+          "data": {
+            "quality": 80,
+            "timelength": ${durationSeconds * 1000L},
+            "accept_quality": [80],
+            "dash": {
+              "duration": $durationSeconds,
+              "video": [
+                {
+                  "id": 80,
+                  "baseUrl": "$videoUrl",
+                  "bandwidth": $videoBandwidth,
+                  "codecid": 7,
+                  "codecs": "avc1.640032"
+                }
+              ],
+              "audio": [
+                {
+                  "id": 30280,
+                  "baseUrl": "$audioUrl",
+                  "bandwidth": 192000,
+                  "codecs": "mp4a.40.2"
+                }
+              ]
+            }
+          }
+        }
+    """.trimIndent()
 
     private fun request(bvid: String, cid: Long) = OfflineRequest(
         bvid = bvid,
@@ -387,5 +447,315 @@ class OfflineDownloaderTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun `音频下载阶段实时上报进度并结合码率估算,切视频后平滑累加已落盘音频字节`() = runBlocking {
+        val store = newStore()
+        val audioTotal = 10_000L
+        val videoTotal = 30_000L
+        // 32_000 bps * 10s / 8 = 40_000 bytes (故意与真实视频 30_000 区分,验证视频响应头到达后切换为精确总长)
+        val estimatedVideoBytes = 40_000L
+
+        val audioChannel = ByteChannel(autoFlush = true)
+        val videoChannel = ByteChannel(autoFlush = true)
+        val releaseVideoResponse = CompletableDeferred<Unit>()
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val downloader = newDownloader(
+                scope = scope,
+                store = store,
+                hasNetwork = { true },
+                handler = { req ->
+                    val url = req.url.toString()
+                    when {
+                        "/x/player/wbi/playurl" in url -> respond(
+                            content = playUrlJson(videoBandwidth = 32_000L, durationSeconds = 10),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                        "audio.m4s" in url -> respond(
+                            content = audioChannel,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentLength, audioTotal.toString()),
+                        )
+                        "video.m4s" in url -> {
+                            releaseVideoResponse.await()
+                            respond(
+                                content = videoChannel,
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentLength, videoTotal.toString()),
+                            )
+                        }
+                        else -> respond(
+                            content = """{"code":-404,"message":"skip"}""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    }
+                },
+            )
+
+            downloader.enqueue(listOf(request("BV1prog", 201L)))
+
+            // 1. 音频响应头一到达(尚未写入任何字节),writeChannel 即触发初始进度,totalBytes 含视频估算
+            val audioInitial = withTimeout(5_000) {
+                downloader.items.first { list ->
+                    val it = list.firstOrNull { it.bvid == "BV1prog" }
+                    it != null && it.status == OfflineStatus.Running && it.totalBytes == audioTotal + estimatedVideoBytes
+                }.single { it.bvid == "BV1prog" }
+            }
+            assertEquals(0L, audioInitial.downloadedBytes)
+            assertEquals(audioTotal + estimatedVideoBytes, audioInitial.totalBytes)
+            assertNotNull(audioInitial.progress)
+            assertEquals(0f, audioInitial.progress!!, 0.0001f)
+
+            // 2. 音频流写完且视频流被门控:进度停在 10_000 / 50_000 = 20%,不会虚高到 100%
+            audioChannel.writeFully(ByteArray(audioTotal.toInt()) { 1 })
+            audioChannel.close()
+            val afterAudio = withTimeout(5_000) {
+                downloader.items.first { list ->
+                    val it = list.firstOrNull { it.bvid == "BV1prog" }
+                    it != null && it.downloadedBytes == audioTotal
+                }.single { it.bvid == "BV1prog" }
+            }
+            assertEquals(audioTotal, afterAudio.downloadedBytes)
+            assertEquals(audioTotal + estimatedVideoBytes, afterAudio.totalBytes)
+            assertEquals(0.2f, afterAudio.progress!!, 0.0001f)
+
+            // 3. 放行视频流响应头(尚未写视频字节):总长切换为精确的 audio + video = 40_000,已下保持累加 10_000
+            releaseVideoResponse.complete(Unit)
+            val videoInitial = withTimeout(5_000) {
+                downloader.items.first { list ->
+                    val it = list.firstOrNull { it.bvid == "BV1prog" }
+                    it != null && it.totalBytes == audioTotal + videoTotal
+                }.single { it.bvid == "BV1prog" }
+            }
+            assertEquals(audioTotal, videoInitial.downloadedBytes)
+            assertEquals(audioTotal + videoTotal, videoInitial.totalBytes)
+            assertEquals(0.25f, videoInitial.progress!!, 0.0001f)
+
+            // 4. 视频流写完进入 Completed:总字节与已完成字节保持 40_000 不跳变
+            videoChannel.writeFully(ByteArray(videoTotal.toInt()) { 2 })
+            videoChannel.close()
+            val completed = withTimeout(5_000) {
+                downloader.items.first { list ->
+                    list.firstOrNull { it.bvid == "BV1prog" }?.status == OfflineStatus.Completed
+                }.single { it.bvid == "BV1prog" }
+            }
+            assertEquals(audioTotal + videoTotal, completed.downloadedBytes)
+            assertEquals(audioTotal + videoTotal, completed.totalBytes)
+            assertEquals(1f, completed.progress!!, 0.0001f)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `无视频码率估算时音频阶段仍上报确定态进度`() = runBlocking {
+        val store = newStore()
+        val audioTotal = 8_000L
+        val videoTotal = 24_000L
+        val audioChannel = ByteChannel(autoFlush = true)
+        val releaseVideoResponse = CompletableDeferred<Unit>()
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val downloader = newDownloader(
+                scope = scope,
+                store = store,
+                hasNetwork = { true },
+                handler = { req ->
+                    val url = req.url.toString()
+                    when {
+                        "/x/player/wbi/playurl" in url -> respond(
+                            content = playUrlJson(videoBandwidth = 0L, durationSeconds = 10),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                        "audio.m4s" in url -> respond(
+                            content = audioChannel,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentLength, audioTotal.toString()),
+                        )
+                        "video.m4s" in url -> {
+                            releaseVideoResponse.await()
+                            respond(
+                                content = ByteArray(videoTotal.toInt()) { 3 },
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentLength, videoTotal.toString()),
+                            )
+                        }
+                        else -> respond(
+                            content = """{"code":-404,"message":"skip"}""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    }
+                },
+            )
+
+            downloader.enqueue(listOf(request("BV1nobw", 202L)))
+
+            val audioStarted = withTimeout(5_000) {
+                downloader.items.first { list ->
+                    val it = list.firstOrNull { it.bvid == "BV1nobw" }
+                    it != null && it.status == OfflineStatus.Running && it.totalBytes == audioTotal
+                }.single { it.bvid == "BV1nobw" }
+            }
+            assertEquals(0L, audioStarted.downloadedBytes)
+            assertNotNull(audioStarted.progress)
+
+            audioChannel.writeFully(ByteArray(audioTotal.toInt()) { 1 })
+            audioChannel.close()
+            val audioFinished = withTimeout(5_000) {
+                downloader.items.first { list ->
+                    val it = list.firstOrNull { it.bvid == "BV1nobw" }
+                    it != null && it.downloadedBytes == audioTotal && it.totalBytes == audioTotal
+                }.single { it.bvid == "BV1nobw" }
+            }
+            assertEquals(1f, audioFinished.progress!!, 0.0001f)
+
+            releaseVideoResponse.complete(Unit)
+            val done = withTimeout(5_000) {
+                downloader.items.first { list ->
+                    list.firstOrNull { it.bvid == "BV1nobw" }?.status == OfflineStatus.Completed
+                }.single { it.bvid == "BV1nobw" }
+            }
+            assertEquals(audioTotal + videoTotal, done.downloadedBytes)
+            assertEquals(audioTotal + videoTotal, done.totalBytes)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `断点恢复时按盘上分片与预期总长兜底进度并继续 206 续传`() = runBlocking {
+        val store = newStore()
+        val audioTotal = 10_000L
+        val videoTotal = 30_000L
+        val partialVideo = 12_000L
+
+        // 模拟进程被杀前只落盘了 expected*Bytes,meta.json 的 downloadedBytes/totalBytes 仍为 0
+        val interrupted = OfflineItem(
+            bvid = "BV1resume",
+            cid = 203L,
+            title = "续传测试",
+            status = OfflineStatus.Paused,
+            downloadedBytes = 0L,
+            totalBytes = 0L,
+            expectedAudioBytes = audioTotal,
+            expectedVideoBytes = videoTotal,
+            createdAtMillis = 100L,
+        )
+        store.write(interrupted)
+        store.audioFile("BV1resume", 203L).writeBytes(ByteArray(audioTotal.toInt()) { 1 })
+        store.videoFile("BV1resume", 203L).writeBytes(ByteArray(partialVideo.toInt()) { 2 })
+
+        val releasePlayUrl = CompletableDeferred<Unit>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val downloader = newDownloader(
+                scope = scope,
+                store = store,
+                hasNetwork = { true },
+                handler = { req ->
+                    val url = req.url.toString()
+                    when {
+                        "/x/player/wbi/playurl" in url -> {
+                            releasePlayUrl.await()
+                            respond(
+                                content = playUrlJson(videoBandwidth = 32_000L, durationSeconds = 10),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+                        "audio.m4s" in url -> respond(
+                            content = "",
+                            status = HttpStatusCode.RequestedRangeNotSatisfiable,
+                            headers = headersOf(HttpHeaders.ContentRange, "bytes */$audioTotal"),
+                        )
+                        "video.m4s" in url -> {
+                            assertEquals("bytes=$partialVideo-", req.headers[HttpHeaders.Range])
+                            val remaining = (videoTotal - partialVideo).toInt()
+                            respond(
+                                content = ByteArray(remaining) { 3 },
+                                status = HttpStatusCode.PartialContent,
+                                headers = headersOf(
+                                    HttpHeaders.ContentRange to listOf("bytes $partialVideo-${videoTotal - 1}/$videoTotal"),
+                                    HttpHeaders.ContentLength to listOf(remaining.toString()),
+                                ),
+                            )
+                        }
+                        else -> respond(
+                            content = """{"code":-404,"message":"skip"}""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    }
+                },
+            )
+
+            withTimeout(5_000) { downloader.items.first { it.any { item -> item.bvid == "BV1resume" } } }
+            downloader.resume("BV1resume", 203L)
+
+            // 1. 刚进入 Running(连 playurl 还未返回)就应由盘上分片与 expected*Bytes 恢复出 22_000 / 40_000
+            val resumedRunning = withTimeout(5_000) {
+                downloader.items.first { list ->
+                    val it = list.firstOrNull { it.bvid == "BV1resume" }
+                    it != null && it.status == OfflineStatus.Running
+                }.single { it.bvid == "BV1resume" }
+            }
+            assertEquals(audioTotal + partialVideo, resumedRunning.downloadedBytes)
+            assertEquals(audioTotal + videoTotal, resumedRunning.totalBytes)
+            assertEquals(0.55f, resumedRunning.progress!!, 0.0001f)
+
+            // 2. 放行取流后走 416(音频已完成) + 206(视频续传),最终完结为 40_000 / 40_000
+            releasePlayUrl.complete(Unit)
+            val completed = withTimeout(5_000) {
+                downloader.items.first { list ->
+                    list.firstOrNull { it.bvid == "BV1resume" }?.status == OfflineStatus.Completed
+                }.single { it.bvid == "BV1resume" }
+            }
+            assertEquals(audioTotal + videoTotal, completed.downloadedBytes)
+            assertEquals(audioTotal + videoTotal, completed.totalBytes)
+            assertEquals(audioTotal, store.audioFile("BV1resume", 203L).length())
+            assertEquals(videoTotal, store.videoFile("BV1resume", 203L).length())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `estimateStreamBytes 与 seedResumedBytes 覆盖常见边界`() {
+        assertEquals(0L, estimateStreamBytes(0L, 60_000L))
+        assertEquals(0L, estimateStreamBytes(1_000_000L, 0L))
+        assertEquals(15_000_000L, estimateStreamBytes(2_000_000L, 60_000L))
+
+        // 进程异常退出后 meta.json 字节为 0,但双流 expected 与盘上分片都在
+        val killedMidVideo = OfflineItem(
+            bvid = "BV1",
+            cid = 1L,
+            title = "",
+            expectedAudioBytes = 10_000L,
+            expectedVideoBytes = 100_000L,
+        )
+        assertEquals(50_000L to 110_000L, seedResumedBytes(killedMidVideo, 10_000L, 40_000L))
+
+        // 音频阶段手动暂停后保留估算的 totalBytes
+        val pausedMidAudio = OfflineItem(
+            bvid = "BV1",
+            cid = 1L,
+            title = "",
+            downloadedBytes = 4_000L,
+            totalBytes = 110_000L,
+            expectedAudioBytes = 10_000L,
+            expectedVideoBytes = 0L,
+        )
+        assertEquals(4_200L to 110_000L, seedResumedBytes(pausedMidAudio, 4_200L, 0L))
+
+        // 外部清掉分片文件后 downloadedBytes 以盘上实际长度 0 为准
+        assertEquals(0L to 110_000L, seedResumedBytes(killedMidVideo, 0L, 0L))
     }
 }

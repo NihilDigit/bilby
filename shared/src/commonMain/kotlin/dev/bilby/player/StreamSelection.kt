@@ -39,6 +39,8 @@ data class SelectedStreams(
      * 只列真有地址的,不像画质菜单那样列 accept_quality(那里面有没下发流的档)。
      */
     val audioOptions: List<Int> = emptyList(),
+    /** DASH 视频流标称码率(bps),用于音频先下阶段尚未知视频 Content-Length 时的总大小估算;未知为 0。 */
+    val videoBandwidth: Long = 0,
 )
 
 /** 服务端 codecid 取值,notes §3.1 / §4.1。 */
@@ -134,6 +136,7 @@ fun selectStreams(
         hardwareDecoded = hardwareCandidates.isNotEmpty(),
         audioId = audio?.id ?: 0,
         audioOptions = audioOptions(dash),
+        videoBandwidth = video.bandwidth,
     )
 }
 

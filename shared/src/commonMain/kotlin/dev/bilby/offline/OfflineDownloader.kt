@@ -661,10 +661,17 @@ class OfflineDownloader(
         // 预期总长从盘上那份带过来:这里的 item 是重建的,而续传("上次没下完,点一下继续"或暂停继续)
         // 恰恰要拿上一次记下的总长去验这次换出来的直链 —— 不带的话最需要校验的那条路上没有校验。
         val prior = store.read(resolved.bvid, cid)
+        val videoFile = store.videoFile(resolved.bvid, cid)
+        val audioFile = store.audioFile(resolved.bvid, cid)
+        val (seededDownloaded, seededTotal) = seedResumedBytes(
+            prior = prior,
+            existingAudioBytes = if (audioFile.isFile) audioFile.length() else 0L,
+            existingVideoBytes = if (videoFile.isFile) videoFile.length() else 0L,
+        )
         var item = resolved.toQueuedItem().withMetadataFrom(detail, cid).copy(
             status = OfflineStatus.Running,
-            downloadedBytes = prior?.downloadedBytes ?: 0,
-            totalBytes = prior?.totalBytes ?: 0,
+            downloadedBytes = seededDownloaded,
+            totalBytes = seededTotal,
             expectedVideoBytes = prior?.expectedVideoBytes ?: 0,
             expectedAudioBytes = prior?.expectedAudioBytes ?: 0,
             createdAtMillis = prior?.createdAtMillis?.takeIf { it > 0 } ?: System.currentTimeMillis(),
@@ -696,11 +703,10 @@ class OfflineDownloader(
         )
         upsert(item)
 
-        val videoFile = store.videoFile(resolved.bvid, cid)
-        val audioFile = store.audioFile(resolved.bvid, cid)
         videoFile.parentFile?.mkdirs()
 
-        // 音频先下:它只有视频的几十分之一,先落盘意味着"下到一半"的那份也已经能听。
+        // 音频先下:音频阶段同样持续上报进度。尚未知视频真实 Content-Length 时,用 DASH 码率与时长
+        // 估算视频字节数并入总长(估算不可用时退回音频单流总长),避免音频走完切视频时进度从 100% 回落。
         if (playInfo.streams.audioUrl != null) {
             val audioFailure = downloadWithRefresh(
                 request = resolved,
@@ -715,6 +721,22 @@ class OfflineDownloader(
                         upsert(item)
                     }
                 },
+                onProgress = { downloaded, total, speed ->
+                    val videoOnDisk = if (videoFile.isFile) videoFile.length() else 0L
+                    val durationMillis = playInfo.durationMillis.takeIf { it > 0L } ?: (item.durationSeconds * 1000L)
+                    val estimatedVideo = estimateStreamBytes(playInfo.streams.videoBandwidth, durationMillis)
+                    val videoTotal = item.expectedVideoBytes.takeIf { it > 0L }
+                        ?: maxOf(estimatedVideo, videoOnDisk)
+                    val combinedDownloaded = downloaded + videoOnDisk
+                    val combinedTotal = if (total > 0L) total + videoTotal else 0L
+                    item = item.copy(
+                        downloadedBytes = combinedDownloaded,
+                        totalBytes = combinedTotal,
+                        speedBytesPerSecond = if (speed > 0L) speed else item.speedBytesPerSecond,
+                    )
+                    // 进度只进内存不落盘,避免高频写盘;恢复时按盘上分片实际长度与 expected*Bytes 重建。
+                    publish(item)
+                },
             )
             if (audioFailure != null) {
                 fail(item, reasonFor(audioFailure, "音频流下载失败"))
@@ -722,6 +744,7 @@ class OfflineDownloader(
             }
         }
 
+        val audioDoneBytes = if (audioFile.isFile) audioFile.length() else 0L
         val videoFailure = downloadWithRefresh(
             request = resolved,
             target = videoFile,
@@ -735,12 +758,15 @@ class OfflineDownloader(
                     upsert(item)
                 }
             },
-            // 进度只按视频那条算:音频占比小到画在同一根进度条上看不出来,而把两条加起来
-            // 就得先知道音频总长,那要多等一次响应头。
             onProgress = { downloaded, total, speed ->
-                item = item.copy(downloadedBytes = downloaded, totalBytes = total, speedBytesPerSecond = speed)
-                // **进度只进内存,不落盘。** 每 1MB 写一次 meta.json 是纯粹的磨损,而进程被杀
-                // 之后这个数字本来也不可信 —— 恢复时以文件的实际长度为准。
+                val combinedDownloaded = audioDoneBytes + downloaded
+                val combinedTotal = if (total > 0L) audioDoneBytes + total else 0L
+                item = item.copy(
+                    downloadedBytes = combinedDownloaded,
+                    totalBytes = combinedTotal,
+                    speedBytesPerSecond = if (speed > 0L) speed else item.speedBytesPerSecond,
+                )
+                // 进度只进内存不落盘,避免高频写盘;恢复时按盘上分片实际长度与 expected*Bytes 重建。
                 publish(item)
             },
         )
@@ -971,9 +997,10 @@ class OfflineDownloader(
             return DownloadFailure.Mismatch
         }
         if (total > 0) onExpectedBytes(total)
-        if (!hasRoomFor(target, total - existing)) return DownloadFailure.DiskFull
-        writeChannel(response.bodyAsChannel(), target, existing, total, onProgress)
-        return classifyDownloadedLength(target.length(), if (total > 0) total else expectedBytes)
+        val effectiveTotal = if (total > 0) total else expectedBytes
+        if (!hasRoomFor(target, effectiveTotal - existing)) return DownloadFailure.DiskFull
+        writeChannel(response.bodyAsChannel(), target, existing, effectiveTotal, onProgress)
+        return classifyDownloadedLength(target.length(), effectiveTotal)
     }
 
     /**
@@ -990,6 +1017,8 @@ class OfflineDownloader(
         RandomAccessFile(target, "rw").use { file ->
             file.seek(startAt)
             if (startAt == 0L) file.setLength(0)
+            // 响应头已拿到总长时先发一次初始进度,避免攒够 1MB 或 1s 前一直显示不定态。
+            if (total > 0L) onProgress(startAt, total, 0L)
             val buffer = ByteArray(BUFFER_SIZE)
             var written = startAt
             var lastReported = startAt
@@ -1015,6 +1044,10 @@ class OfflineDownloader(
                     lastReportedAt = now
                     onProgress(written, total, speed)
                 }
+            }
+            if (written > lastReported) {
+                val elapsed = System.currentTimeMillis() - lastReportedAt
+                if (elapsed > 0L) speed = (written - lastReported) * 1000 / elapsed
             }
             onProgress(written, total, speed)
         }
@@ -1173,4 +1206,34 @@ internal fun OfflineItem.applyVideoDetailMetadata(detail: VideoDetail?, cid: Lon
             ?: detail.takeIf { it.seasonId != 0L }?.up?.mid?.takeIf { it != 0L }
             ?: seasonMid,
     )
+}
+
+/** 按 DASH 标称码率(bps)与时长(ms)估算单流字节数;任一参数未知时返回 0。 */
+internal fun estimateStreamBytes(bandwidthBitsPerSecond: Long, durationMillis: Long): Long {
+    if (bandwidthBitsPerSecond <= 0L || durationMillis <= 0L) return 0L
+    return (bandwidthBitsPerSecond.toDouble() * durationMillis / 8000.0).toLong().coerceAtLeast(0L)
+}
+
+/**
+ * 续传或进程被杀重启恢复时,结合盘上实际分片长度与持久化的预期总长兜底算出初始 `(downloadedBytes, totalBytes)`。
+ * 进度写入仅进内存,进程异常退出后 meta.json 中 `downloadedBytes/totalBytes` 可能仍为 0,而分片与 `expected*Bytes` 已落盘。
+ */
+internal fun seedResumedBytes(
+    prior: OfflineItem?,
+    existingAudioBytes: Long,
+    existingVideoBytes: Long,
+): Pair<Long, Long> {
+    val audioOnDisk = existingAudioBytes.coerceAtLeast(0L)
+    val videoOnDisk = existingVideoBytes.coerceAtLeast(0L)
+    val downloaded = audioOnDisk + videoOnDisk
+    val expectedAudio = prior?.expectedAudioBytes?.coerceAtLeast(0L) ?: 0L
+    val expectedVideo = prior?.expectedVideoBytes?.coerceAtLeast(0L) ?: 0L
+    val total = when {
+        expectedAudio > 0L && expectedVideo > 0L -> expectedAudio + expectedVideo
+        expectedVideo > 0L -> audioOnDisk + expectedVideo
+        (prior?.totalBytes ?: 0L) > 0L -> prior!!.totalBytes
+        expectedAudio > 0L -> expectedAudio
+        else -> 0L
+    }
+    return downloaded to total
 }
