@@ -174,7 +174,6 @@ fun LiveNowSheet(
     PaneSheet(
         onDismissRequest = onDismiss,
         title = stringResource(Res.string.feed_live_now_title),
-        skipPartiallyExpanded = true,
     ) {
         LazyColumn(
             modifier = Modifier

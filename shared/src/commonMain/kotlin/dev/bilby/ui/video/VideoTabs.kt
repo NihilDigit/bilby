@@ -87,6 +87,7 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.graphics.graphicsLayer
@@ -118,6 +119,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -199,6 +201,9 @@ import dev.bilby.data.VideoRelation
 import dev.bilby.data.VideoStat
 import dev.bilby.data.VideoStaff
 import dev.bilby.data.VideoTag
+import dev.bilby.data.bgmTitle
+import dev.bilby.data.isBgm
+import dev.bilby.data.searchQuery
 import dev.bilby.player.QueueItem
 import dev.bilby.ui.components.Avatar
 import dev.bilby.ui.components.AvatarBadge
@@ -1227,7 +1232,6 @@ private fun FullQueueSheet(
     PaneSheet(
         onDismissRequest = onDismiss,
         title = title,
-        skipPartiallyExpanded = true,
         headerTrailing = if (!posText.isNullOrBlank() || edgeLoading) {
             {
                 if (!posText.isNullOrBlank()) {
@@ -1815,14 +1819,19 @@ private fun TitleBlock(
                     }
                 }
                 if (tags.isNotEmpty()) {
+                    val orderedTags = remember(tags) {
+                        val bgms = tags.filter { it.isBgm }
+                        if (bgms.isEmpty()) tags else bgms + tags.filterNot { it.isBgm }
+                    }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(Spacing.Tight),
                         verticalArrangement = Arrangement.spacedBy(Spacing.Tight),
                     ) {
-                        tags.forEach { tag ->
+                        orderedTags.forEach { tag ->
+                            val query = tag.searchQuery()
                             TagToken(
                                 tag = tag,
-                                onClick = onTagClick?.let { click -> { click(tag.name) } },
+                                onClick = onTagClick?.let { click -> { click(query) } },
                             )
                         }
                     }
@@ -1865,74 +1874,107 @@ private fun MetadataBadgePill(
 /**
  * 一枚标签,点开是这个词的普通搜索结果页,右键/长按复制标签原文。
  *
- * 搜索用的是 tag_name 原文,不是展示文本:`#` 和「BGM：」都是这里加的装饰,带进搜索词
- * 只会让结果变差。
+ * BGM 标签与普通标签保持一致的底色和单行药丸高度,前置静态音符图标标示其配乐属性;
+ * 搜索与复制均使用剥离「发现《》」后的纯净曲名,专注模式禁用搜索时单击降级为一键复制曲名。
  */
 @Composable
 private fun TagToken(tag: VideoTag, onClick: (() -> Unit)?) {
     val copyTag = rememberCopyAction()
     val copyTagLabel = stringResource(Res.string.action_copy_tag)
     val menuLabel = stringResource(Res.string.menu_item_actions)
+    val bgm = tag.isBgm
+    val cleanQuery = tag.searchQuery()
+    val labelText = tag.displayText()
+    val effectiveOnClick: (() -> Unit)? = onClick ?: if (bgm) {
+        { copyTag(cleanQuery) }
+    } else {
+        null
+    }
 
-    ContextMenuBox(
-        onClick = onClick,
-        menuLabel = menuLabel,
-        modifier = Modifier.interactiveCard(
-            shape = CircleShape,
-            baseColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            hoverColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-        ),
-        menu = { close ->
-            DropdownMenuItem(
-                onClick = {
-                    close()
-                    copyTag(tag.name)
-                },
-                text = { Text(copyTagLabel) },
-                leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
-                shape = menuItemShape(0, 1),
-            )
-        },
-    ) { openMenu ->
-        Box(
-            modifier = Modifier
-                .heightIn(min = TagHeight)
-                .then(
-                    if (onClick == null) {
-                        Modifier
-                            .semantics {
-                                onLongClick(label = menuLabel) {
-                                    openMenu()
-                                    true
-                                }
-                            }
-                            .pointerInput(openMenu) {
-                                detectTapGestures(onLongPress = { openMenu() })
-                            }
-                    } else {
-                        Modifier
+    val tokenContent: @Composable () -> Unit = {
+        ContextMenuBox(
+            onClick = effectiveOnClick,
+            menuLabel = menuLabel,
+            modifier = Modifier.interactiveCard(
+                shape = CircleShape,
+                baseColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                hoverColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            ),
+            menu = { close ->
+                DropdownMenuItem(
+                    onClick = {
+                        close()
+                        copyTag(cleanQuery)
                     },
+                    text = { Text(copyTagLabel) },
+                    leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                    shape = menuItemShape(0, 1),
                 )
-                .padding(horizontal = Spacing.Cozy),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = tag.displayText(),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            },
+        ) { openMenu ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.Hair),
+                modifier = Modifier
+                    .height(TagHeight)
+                    .then(if (bgm) Modifier.widthIn(max = BgmTagMaxWidth) else Modifier)
+                    .then(
+                        if (effectiveOnClick == null) {
+                            Modifier
+                                .semantics {
+                                    onLongClick(label = menuLabel) {
+                                        openMenu()
+                                        true
+                                    }
+                                }
+                                .pointerInput(openMenu) {
+                                    detectTapGestures(onLongPress = { openMenu() })
+                                }
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(
+                        start = if (bgm) BgmTagLeadingPadding else Spacing.Cozy,
+                        end = Spacing.Cozy,
+                    ),
+            ) {
+                if (bgm) {
+                    Icon(
+                        imageVector = Icons.Outlined.MusicNote,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(BgmTagIconSize),
+                    )
+                }
+                Text(
+                    text = labelText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
+    }
+
+    if (bgm) {
+        BilbyTooltip(text = cleanQuery) {
+            tokenContent()
+        }
+    } else {
+        tokenContent()
     }
 }
 
 /**
- * topic 加 #:话题和普通标签在服务端是两个体系,官方端也用 # 区分。bgm 的 tag_name 形如
- * 「发现《歌名》」—— 那是官方 App 里 BGM 入口的按钮文案,不是标签本身,照 PiliPlus 的
- * `_buildTags` 改写(它写作 ♫ BGM:,这里不要那个音符,字体里未必有)。
+ * topic 加 #:话题和普通标签在服务端是两个体系,官方端也用 # 区分。
+ * bgm 仅展示剥离「发现《》」后的纯净曲名,由前置音符图标传达其配乐身份。
  */
-private fun VideoTag.displayText(): String = when (type) {
-    "topic" -> "#$name"
-    "bgm" -> name.replaceFirst("发现", "BGM：")
+private fun VideoTag.displayText(): String = when {
+    type == "topic" -> "#$name"
+    isBgm -> bgmTitle()
     else -> name
 }
 
@@ -2856,7 +2898,6 @@ private fun PartSheet(
     PaneSheet(
         onDismissRequest = onDismiss,
         title = stringResource(Res.string.video_parts),
-        skipPartiallyExpanded = true,
         headerTrailing = { QueuePositionBadge(text = badgeText) },
     ) {
         Box(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
@@ -3244,6 +3285,9 @@ private val StaffCellWidth = 72.dp
 
 /** 标签的高度,照 M3 chip。 */
 private val TagHeight = 32.dp
+private val BgmTagIconSize = 16.dp
+private val BgmTagLeadingPadding = 10.dp
+private val BgmTagMaxWidth = 220.dp
 
 /**
  * 简介页里标题、UP 行、动作栏、分 P 这几块之间的距离。块内的行距是 8dp,块间再宽一档,

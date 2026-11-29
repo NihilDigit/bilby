@@ -2027,7 +2027,6 @@ fun ScheduleRulePickerSheet(
     PaneSheet(
         onDismissRequest = onDismiss,
         title = stringResource(Res.string.night_mode_pick_rule_title),
-        skipPartiallyExpanded = true,
     ) {
         LazyColumn(
             contentPadding = PaddingValues(horizontal = Spacing.Comfortable, vertical = Spacing.Tight),
@@ -2231,7 +2230,6 @@ private fun NightFollowPickerSheet(
     PaneSheet(
         onDismissRequest = onDismiss,
         title = stringResource(Res.string.night_mode_picker_title),
-        skipPartiallyExpanded = true,
         subheader = {
             SearchField(
                 value = queryInput,

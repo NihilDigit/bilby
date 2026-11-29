@@ -19,8 +19,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -68,7 +70,12 @@ import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.ripple
 import dev.bilby.ui.components.BilbyTooltip
+import dev.bilby.ui.components.MergingSheetTopShape
 import dev.bilby.ui.components.PaneSheet
+import dev.bilby.ui.components.SheetMergeZoneHeight
+import dev.bilby.ui.components.SheetTopCornerRadius
+import dev.bilby.ui.components.computeSheetMergeFraction
+import dev.bilby.ui.components.safeOffsetOrNull
 import dev.bilby.ui.player.QueuePlaybackControls
 import dev.bilby.ui.player.SleepTimerStandaloneContent
 import dev.bilby.ui.player.computeItemRemainingMillis
@@ -128,12 +135,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
@@ -148,6 +157,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import dev.bilby.player.PlayerHandle
 import dev.bilby.player.PlayerListener
@@ -731,122 +741,128 @@ fun ListenScreen(
         }
     }
 
-    // 必须自己给顶栏:听视频是播放页内的一个状态,VideoScreen 在这条分支上提前 return,
-    // 外层那句 windowInsetsPadding(statusBars) 走不到 —— 不处理的话标题和返回箭头
-    // 会直接压在状态栏的时钟上。用 Scaffold 而不是手贴 padding,和其余页面一致。
-    Scaffold(
-        modifier = modifier
-            .fillMaxSize()
-            .onKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown || editableFocus.isEditableFocused) return@onKeyEvent false
-                if (event.isCtrlPressed || event.isAltPressed || event.isMetaPressed) return@onKeyEvent false
-                val activePlayer = player ?: return@onKeyEvent false
-                val currentDur = progress.durationMillis
-                val digit = listenDigitIndex(event.key)
-                if (digit != null) {
-                    if (event.isShiftPressed || currentDur <= 0L) return@onKeyEvent false
-                    val target = (currentDur * digit / 10L).coerceIn(0L, currentDur)
+    val listenModifier = modifier
+        .fillMaxSize()
+        .onKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown || editableFocus.isEditableFocused) return@onKeyEvent false
+            if (event.isCtrlPressed || event.isAltPressed || event.isMetaPressed) return@onKeyEvent false
+            val activePlayer = player ?: return@onKeyEvent false
+            val currentDur = progress.durationMillis
+            val digit = listenDigitIndex(event.key)
+            if (digit != null) {
+                if (event.isShiftPressed || currentDur <= 0L) return@onKeyEvent false
+                val target = (currentDur * digit / 10L).coerceIn(0L, currentDur)
+                activePlayer.seekTo(target)
+                progress.positionMillis = target
+                return@onKeyEvent true
+            }
+            when (event.key) {
+                Key.Spacebar -> togglePlayPause()
+                Key.DirectionLeft, Key.DirectionRight -> {
+                    val step = if (event.isShiftPressed) 60_000L else 10_000L
+                    val delta = if (event.key == Key.DirectionLeft) -step else step
+                    val target = if (currentDur > 0L) {
+                        (progress.positionMillis + delta).coerceIn(0L, currentDur)
+                    } else {
+                        (progress.positionMillis + delta).coerceAtLeast(0L)
+                    }
                     activePlayer.seekTo(target)
                     progress.positionMillis = target
-                    return@onKeyEvent true
                 }
-                when (event.key) {
-                    Key.Spacebar -> togglePlayPause()
-                    Key.DirectionLeft, Key.DirectionRight -> {
-                        val step = if (event.isShiftPressed) 60_000L else 10_000L
-                        val delta = if (event.key == Key.DirectionLeft) -step else step
-                        val target = if (currentDur > 0L) {
-                            (progress.positionMillis + delta).coerceIn(0L, currentDur)
-                        } else {
-                            (progress.positionMillis + delta).coerceAtLeast(0L)
-                        }
-                        activePlayer.seekTo(target)
-                        progress.positionMillis = target
-                    }
-                    Key.DirectionUp -> {
-                        if (!playback.hasSoftwareVolume) return@onKeyEvent false
-                        playback.setSoftwareVolume((playback.softwareVolume.value + 0.05f).coerceIn(0f, 1f))
-                    }
-                    Key.DirectionDown -> {
-                        if (!playback.hasSoftwareVolume) return@onKeyEvent false
-                        playback.setSoftwareVolume((playback.softwareVolume.value - 0.05f).coerceIn(0f, 1f))
-                    }
-                    Key.M -> {
-                        if (!playback.hasSoftwareVolume) return@onKeyEvent false
-                        playback.toggleSoftwareMute()
-                    }
-                    Key.LeftBracket -> {
-                        if (state.queue?.canPrevious != true) return@onKeyEvent false
-                        onPrevious()
-                    }
-                    Key.RightBracket -> {
-                        if (state.queue?.canNext != true) return@onKeyEvent false
-                        onNext()
-                    }
-                    else -> return@onKeyEvent false
+                Key.DirectionUp -> {
+                    if (!playback.hasSoftwareVolume) return@onKeyEvent false
+                    playback.setSoftwareVolume((playback.softwareVolume.value + 0.05f).coerceIn(0f, 1f))
                 }
-                true
+                Key.DirectionDown -> {
+                    if (!playback.hasSoftwareVolume) return@onKeyEvent false
+                    playback.setSoftwareVolume((playback.softwareVolume.value - 0.05f).coerceIn(0f, 1f))
+                }
+                Key.M -> {
+                    if (!playback.hasSoftwareVolume) return@onKeyEvent false
+                    playback.toggleSoftwareMute()
+                }
+                Key.LeftBracket -> {
+                    if (state.queue?.canPrevious != true) return@onKeyEvent false
+                    onPrevious()
+                }
+                Key.RightBracket -> {
+                    if (state.queue?.canNext != true) return@onKeyEvent false
+                    onNext()
+                }
+                else -> return@onKeyEvent false
             }
-            .focusRequester(listenFocusRequester)
-            .focusable(),
-        // **两个模式的顶栏不一样,因为它们缺的东西不一样。**
-        //
-        // 唱片模式只要一个退出按钮:那一屏自己说明了在干什么(一张转着的唱片),在听哪一条也
-        // 写在唱片正下方,顶栏再写「听视频」是把画面已经说清的事又说一遍。
-        //
-        // 歌词模式要封面 + 标题:整屏只剩歌词,没有任何地方写着这是哪一条。
-        //
-        // **字幕按钮在顶栏的操作位,两个模式同一处。** 它原先浮在唱片/歌词区的右上角,而歌词
-        // 模式的顶栏比唱片模式高一截,一选字幕、标题一出来,按钮就被顶栏往下压一段。放进顶栏
-        // 并贴顶对齐(见 [LyricsHeader])之后,两种顶栏里它的位置分毫不差。
-        topBar = {
-            val item = state.queue?.current
-            val barActions: @Composable () -> Unit = {
-                PlayerVolumeControl(
-                    surfaceTone = true,
-                    modifier = Modifier.padding(end = Spacing.Hair),
+            true
+        }
+        .focusRequester(listenFocusRequester)
+        .focusable()
+
+    // **两个模式的顶栏不一样,因为它们缺的东西不一样。**
+    //
+    // 唱片模式只要一个退出按钮:那一屏自己说明了在干什么(一张转着的唱片),在听哪一条也
+    // 写在唱片正下方,顶栏再写「听视频」是把画面已经说清的事又说一遍。
+    //
+    // 歌词模式要封面 + 标题:整屏只剩歌词,没有任何地方写着这是哪一条。
+    //
+    // **字幕按钮在顶栏的操作位,两个模式同一处。** 它原先浮在唱片/歌词区的右上角,而歌词
+    // 模式的顶栏比唱片模式高一截,一选字幕、标题一出来,按钮就被顶栏往下压一段。放进顶栏
+    // 并贴顶对齐(见 [LyricsHeader])之后,两种顶栏里它的位置分毫不差。
+    val topBarContent: @Composable () -> Unit = {
+        val item = state.queue?.current
+        val barActions: @Composable () -> Unit = {
+            PlayerVolumeControl(
+                surfaceTone = true,
+                modifier = Modifier.padding(end = Spacing.Hair),
+            )
+            if (comments != null) {
+                val commentLabel = stringResource(Res.string.video_tab_comment)
+                BilbyTooltip(text = commentLabel) {
+                    IconButton(onClick = { commentsOpen = true }) {
+                        Icon(
+                            Icons.AutoMirrored.Outlined.Comment,
+                            contentDescription = commentLabel,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            if (listenLayout.hasChip(ListenQuickChip.Quality) && audioOptions.size > 1) {
+                val audioLabel = stringResource(Res.string.player_custom_ctrl_audio)
+                BilbyTooltip(text = audioLabel) {
+                    IconButton(onClick = { audioSheetOpen = true }) {
+                        Icon(
+                            Icons.Filled.GraphicEq,
+                            contentDescription = audioLabel,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            if (listenLayout.hasChip(ListenQuickChip.Subtitle) || showLyrics) {
+                SubtitleBarButton(
+                    tracks = subtitleTracks,
+                    currentLan = subtitleLan,
+                    lyricsShown = showLyrics,
+                    onSelect = onSelectSubtitle,
                 )
-                if (comments != null) {
-                    val commentLabel = stringResource(Res.string.video_tab_comment)
-                    BilbyTooltip(text = commentLabel) {
-                        IconButton(onClick = { commentsOpen = true }) {
-                            Icon(
-                                Icons.AutoMirrored.Outlined.Comment,
-                                contentDescription = commentLabel,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-                if (listenLayout.hasChip(ListenQuickChip.Quality) && audioOptions.size > 1) {
-                    val audioLabel = stringResource(Res.string.player_custom_ctrl_audio)
-                    BilbyTooltip(text = audioLabel) {
-                        IconButton(onClick = { audioSheetOpen = true }) {
-                            Icon(
-                                Icons.Filled.GraphicEq,
-                                contentDescription = audioLabel,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-                if (listenLayout.hasChip(ListenQuickChip.Subtitle) || showLyrics) {
-                    SubtitleBarButton(
-                        tracks = subtitleTracks,
-                        currentLan = subtitleLan,
-                        lyricsShown = showLyrics,
-                        onSelect = onSelectSubtitle,
-                    )
-                }
             }
-            if (showLyrics && item != null) {
-                LyricsHeader(item = item, onBack = onBack, trailing = barActions)
-            } else {
-                BilbyTopBar(title = "", onBack = onBack, actions = { barActions() })
-            }
-        },
-    ) { insets ->
-        if (player == null || state.queue?.current == null) {
+        }
+        if (showLyrics && item != null) {
+            LyricsHeader(item = item, onBack = onBack, trailing = barActions)
+        } else {
+            BilbyTopBar(title = "", onBack = onBack, actions = { barActions() })
+        }
+    }
+
+    val windowSize = rememberBilbyWindowSize()
+    val density = LocalDensity.current
+    val containerHeightPx = LocalWindowInfo.current.containerSize.height
+    val isHeightCompact = containerHeightPx > 0 && containerHeightPx < with(density) { 480.dp.roundToPx() }
+    val expandedWindow = windowSize.isAtLeast(BilbyWindowSize.Expanded) ||
+        (windowSize == BilbyWindowSize.Medium && isHeightCompact)
+    val hasActivePlayback = player != null && state.queue?.current != null
+
+    if (!hasActivePlayback) {
+        Scaffold(modifier = listenModifier, topBar = topBarContent) { insets ->
             Box(
                 modifier = Modifier.fillMaxSize().padding(insets).padding(Spacing.Spacious),
                 contentAlignment = Alignment.Center,
@@ -872,18 +888,11 @@ fun ListenScreen(
                     )
                 }
             }
-            return@Scaffold
         }
-
+    } else {
         // 队列没建过时不给——一个空把手拉起来什么都没有,是纯噪声。建过之后常显,不需要再点
         // 一行入口才能看到它。建队列中与建失败也露出来:标题那一行正是说明这两件事的地方。
         val hasQueue = queue.rows.isNotEmpty() || queue.enriching || queue.incomplete
-        val windowSize = rememberBilbyWindowSize()
-        val density = LocalDensity.current
-        val containerHeightPx = LocalWindowInfo.current.containerSize.height
-        val isHeightCompact = containerHeightPx > 0 && containerHeightPx < with(density) { 480.dp.roundToPx() }
-        val expandedWindow = windowSize.isAtLeast(BilbyWindowSize.Expanded) ||
-            (windowSize == BilbyWindowSize.Medium && isHeightCompact)
         val sheetState = rememberBottomSheetScaffoldState()
         val sheetScope = rememberCoroutineScope()
         val toggleQueueSheet: () -> Unit = {
@@ -895,26 +904,13 @@ fun ListenScreen(
                 }
             }
         }
-        val queueContent: @Composable (fillHeight: Boolean, onToggleSheet: (() -> Unit)?) -> Unit =
-            { fillHeight, onToggleSheet ->
-                QueueSheetContent(
-                    queue = queue,
-                    queueState = queue.state ?: state.queue,
-                    playing = playing,
-                    sheetExpanded = sheetState.bottomSheetState.targetValue == SheetValue.Expanded,
-                    onToggleSheet = onToggleSheet,
-                    onCycleEndMode = onCycleEndMode,
-                    onCycleOrder = onCycleOrder,
-                    onSelectEpisode = onSelectEpisode,
-                    onRetryQueue = onRetryQueue,
-                    onOpenQueueSource = onOpenQueueSource,
-                    fillHeight = fillHeight,
-                )
-            }
+        val collapseQueueSheet: () -> Unit = {
+            sheetScope.launch { sheetState.bottomSheetState.partialExpand() }
+        }
 
         // 正在放的那一列:唱片或歌词、读数、进度条、控制行。窄屏和宽屏是同一份,只是外面不同。
         val nowPlaying: @Composable (Modifier) -> Unit = { columnModifier ->
-                Column(modifier = columnModifier) {
+            Column(modifier = columnModifier) {
                 // 唱片(或歌词)吃掉除控制区之外的全部空间;没有字幕时这里就是空间的唯一主角,
                 // 不用再另外做"整体居中"的特判——weight(1f) 本身就把它撑满了。
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -1007,91 +1003,141 @@ fun ListenScreen(
                 state.error?.let { message ->
                     FailureRow(message = message, retrying = state.loading, onRetry = onRetry)
                 }
-
-                }
+            }
         }
 
         if (expandedWindow) {
             // **宽屏或紧凑高度横屏两栏:左边正在放,右边队列常驻。**
-            var twoPaneWidth by remember { mutableStateOf(0.dp) }
-            val queuePaneWidth = if (twoPaneWidth > 0.dp) {
-                (twoPaneWidth * 0.44f).coerceIn(280.dp, QueuePaneWidth)
-            } else {
-                QueuePaneWidth
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(insets)
-                    .onSizeChanged { twoPaneWidth = with(density) { it.width.toDp() } },
-            ) {
-                AdaptiveContent(modifier = Modifier.weight(1f).fillMaxHeight(), maxWidth = Breakpoints.MediaWidth) {
-                    nowPlaying(Modifier.fillMaxSize().padding(bottom = Spacing.Comfortable))
+            Scaffold(modifier = listenModifier, topBar = topBarContent) { insets ->
+                var twoPaneWidth by remember { mutableStateOf(0.dp) }
+                val queuePaneWidth = if (twoPaneWidth > 0.dp) {
+                    (twoPaneWidth * 0.44f).coerceIn(280.dp, QueuePaneWidth)
+                } else {
+                    QueuePaneWidth
                 }
-                if (hasQueue) {
-                    Box(
-                        modifier = Modifier
-                            .width(queuePaneWidth)
-                            .fillMaxHeight()
-                            .padding(end = Spacing.Comfortable, bottom = Spacing.Comfortable)
-                            .panelCard()
-                            .padding(top = Spacing.Tight),
-                    ) {
-                        queueContent(true, null)
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(insets)
+                        .onSizeChanged { twoPaneWidth = with(density) { it.width.toDp() } },
+                ) {
+                    AdaptiveContent(modifier = Modifier.weight(1f).fillMaxHeight(), maxWidth = Breakpoints.MediaWidth) {
+                        nowPlaying(Modifier.fillMaxSize().padding(bottom = Spacing.Comfortable))
+                    }
+                    if (hasQueue) {
+                        Box(
+                            modifier = Modifier
+                                .width(queuePaneWidth)
+                                .fillMaxHeight()
+                                .padding(end = Spacing.Comfortable, bottom = Spacing.Comfortable)
+                                .panelCard()
+                                .padding(top = Spacing.Tight),
+                        ) {
+                            QueueSheetContent(
+                                queue = queue,
+                                queueState = queue.state ?: state.queue,
+                                playing = playing,
+                                sheetExpanded = false,
+                                onToggleSheet = null,
+                                onCycleEndMode = onCycleEndMode,
+                                onCycleOrder = onCycleOrder,
+                                onSelectEpisode = onSelectEpisode,
+                                onRetryQueue = onRetryQueue,
+                                onOpenQueueSource = onOpenQueueSource,
+                                fillHeight = true,
+                            )
+                        }
                     }
                 }
             }
         } else {
+            // 窄屏单栏:BottomSheetScaffold 铺满整屏,队列上拉进入顶栏区时圆角收敛、把手淡出,
+            // 队列头部与顶部 BilbyTopBar/LyricsHeader 连续融合成单层顶栏。
+            // 在此稳定声明 Host(),避免 mergeFraction 跨越 0.5f 交接窗口按钮时桌面标题栏瞬时闪回。
+            LocalWindowCaption.current?.Host()
+            val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            val statusBarTopDp = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
+            var topBarHeightPx by remember {
+                mutableFloatStateOf(with(density) { (SheetMergeZoneHeight + statusBarTopDp).toPx() })
+            }
+            val mergeZonePx = maxOf(topBarHeightPx, with(density) { SheetMergeZoneHeight.toPx() })
+            val mergeFraction by remember(sheetState, mergeZonePx, hasQueue) {
+                derivedStateOf {
+                    if (!hasQueue) {
+                        0f
+                    } else {
+                        val offset = sheetState.bottomSheetState.safeOffsetOrNull() ?: return@derivedStateOf 0f
+                        computeSheetMergeFraction(offsetPx = offset, mergeZonePx = mergeZonePx)
+                    }
+                }
+            }
+            val dynamicSheetShape = remember(sheetState, mergeZonePx, hasQueue) {
+                MergingSheetTopShape(baseTopCorner = SheetTopCornerRadius) { mergeFraction }
+            }
+            val colorScheme = MaterialTheme.colorScheme
+            val sheetContainerColor = lerp(colorScheme.surfaceContainerHigh, colorScheme.surface, mergeFraction)
+
             // BottomSheetScaffold 不管返回键(ModalBottomSheet 才管),不拦的话展开队列之后一按
             // 返回,落到的是外面那句"退出听视频"。看 targetValue 而不是 currentValue:拉到一半
             // 松手、正往上弹的那一刻按返回,也该是收回。
             BackHandler(enabled = sheetState.bottomSheetState.targetValue == SheetValue.Expanded) {
-                sheetScope.launch { sheetState.bottomSheetState.partialExpand() }
+                collapseQueueSheet()
             }
-            BottomSheetScaffold(
-                scaffoldState = sheetState,
-                modifier = Modifier.fillMaxSize().padding(insets),
-                sheetPeekHeight = if (hasQueue) QueueHandleHeight else 0.dp,
-                sheetContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                sheetShape = RoundedCornerShape(
-                    topStart = SheetTopCornerRadius,
-                    topEnd = SheetTopCornerRadius,
-                ),
-                sheetDragHandle = if (hasQueue) {
-                    {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .pointerHoverIcon(PointerIcon.Hand)
-                                .clickable(
-                                    role = Role.Button,
-                                    onClickLabel = stringResource(Res.string.listen_queue_title),
-                                    onClick = toggleQueueSheet,
-                                )
-                                .padding(top = Spacing.Cozy, bottom = Spacing.Hair),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(width = SheetDragHandleWidth, height = SheetDragHandleHeight)
-                                    .background(
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                                        shape = CircleShape,
+            Box(modifier = listenModifier) {
+                BottomSheetScaffold(
+                    scaffoldState = sheetState,
+                    modifier = Modifier.fillMaxSize(),
+                    sheetPeekHeight = if (hasQueue) QueueHandleHeight + navBottom else 0.dp,
+                    sheetContainerColor = sheetContainerColor,
+                    sheetShape = dynamicSheetShape,
+                    sheetDragHandle = null,
+                    sheetContent = {
+                        if (hasQueue) {
+                            QueueSheetContent(
+                                queue = queue,
+                                queueState = queue.state ?: state.queue,
+                                playing = playing,
+                                sheetExpanded = sheetState.bottomSheetState.targetValue == SheetValue.Expanded,
+                                onToggleSheet = toggleQueueSheet,
+                                onCollapseSheet = collapseQueueSheet,
+                                mergeFraction = mergeFraction,
+                                sheetContainerColor = sheetContainerColor,
+                                onCycleEndMode = onCycleEndMode,
+                                onCycleOrder = onCycleOrder,
+                                onSelectEpisode = onSelectEpisode,
+                                onRetryQueue = onRetryQueue,
+                                onOpenQueueSource = onOpenQueueSource,
+                                fillHeight = false,
+                            )
+                        }
+                    },
+                ) { sheetInsets ->
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        val topBarDp = with(density) { topBarHeightPx.toDp() }
+                        AdaptiveContent(modifier = Modifier.fillMaxSize(), maxWidth = Breakpoints.MediaWidth) {
+                            nowPlaying(
+                                Modifier
+                                    .fillMaxSize()
+                                    .padding(
+                                        top = topBarDp,
+                                        bottom = if (hasQueue) sheetInsets.calculateBottomPadding() else navBottom,
                                     ),
                             )
                         }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .onSizeChanged { topBarHeightPx = it.height.toFloat() }
+                                .graphicsLayer { alpha = (1f - mergeFraction * 1.4f).coerceIn(0f, 1f) },
+                        ) {
+                            CompositionLocalProvider(
+                                LocalWindowCaption provides LocalWindowCaption.current.takeIf { mergeFraction < 0.5f },
+                            ) {
+                                topBarContent()
+                            }
+                        }
                     }
-                } else {
-                    null
-                },
-                sheetContent = {
-                    AdaptiveContent(modifier = Modifier.fillMaxWidth(), maxWidth = Breakpoints.MediaWidth) {
-                        queueContent(false, toggleQueueSheet)
-                    }
-                },
-            ) { sheetInsets ->
-                AdaptiveContent(modifier = Modifier.fillMaxSize(), maxWidth = Breakpoints.MediaWidth) {
-                    nowPlaying(Modifier.fillMaxSize().padding(bottom = sheetInsets.calculateBottomPadding()))
                 }
             }
         }
@@ -1142,9 +1188,11 @@ fun ListenScreen(
 
 private const val DiscHaloAlpha = 0.11f
 private const val DiscHaloRadiusRatio = 1.18f
-private val SheetTopCornerRadius = 28.dp
+private val SheetDragHandleAreaHeight = 20.dp
 private val SheetDragHandleWidth = 32.dp
 private val SheetDragHandleHeight = 4.dp
+private val MergedQueueHeaderHeight = 56.dp
+private val MergedQueueBackSlotWidth = 48.dp
 
 /**
  * 没有字幕、或还没点开歌词页时的默认呈现:圆形唱片居中 + 标题 + UP 名/队列来源与位置胶囊。
@@ -2231,6 +2279,12 @@ private fun QueueSheetContent(
     onOpenQueueSource: (QueueSource) -> Unit,
     /** 宽屏右栏:撑满栏高,列表在栏里自己滚。Sheet 里由 Sheet 定高,不撑。 */
     fillHeight: Boolean = false,
+    /** 窄屏底部抽屉上拉融入顶栏的连续进度（0f..1f）。 */
+    mergeFraction: Float = 0f,
+    /** 融合态左上角返回键回调（收起队列抽屉）。 */
+    onCollapseSheet: (() -> Unit)? = null,
+    /** 窄屏抽屉当前底色，用于连续过渡融合顶栏色阶。 */
+    sheetContainerColor: Color = Color.Unspecified,
 ) {
     var editing by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(queue.rows.size) {
@@ -2239,157 +2293,282 @@ private fun QueueSheetContent(
     val posText = queueState?.let { QueuePositionText(it) }
     val edgeLoading = queueState?.let { it.loadingBefore || it.loadingAfter } == true
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val density = LocalDensity.current
+    val statusBarTopDp = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
     val sourceClick = queue.source?.let { source -> { onOpenQueueSource(source) } }
     val showReset = queue.editActions?.onReset != null
     val showClearOthers = editing && queue.editActions?.onClearOthers != null && queue.rows.size > 1
     val canEdit = queue.editActions != null && queue.rows.size > 1
+    val inVerticalSheet = !fillHeight
+    val clampedMerge = if (inVerticalSheet) mergeFraction.coerceIn(0f, 1f) else 0f
+    val handleVisibility = (1f - clampedMerge * 1.6f).coerceIn(0f, 1f)
+    val backAlpha = ((clampedMerge - 0.15f) / 0.85f).coerceIn(0f, 1f)
+    val headerBaseColor = if (sheetContainerColor != Color.Unspecified) {
+        sheetContainerColor
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val headerSurfaceColor = if (inVerticalSheet) {
+        lerp(headerBaseColor, MaterialTheme.colorScheme.surfaceContainer, clampedMerge)
+    } else {
+        Color.Transparent
+    }
+    val captionSlot = if (inVerticalSheet && clampedMerge >= 0.5f) {
+        rememberCaptionSlot()
+    } else {
+        null
+    }
 
     Column(modifier = if (fillHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
-        // 第 1 行:独立队列来源胶囊独占整行,配真实已加载「X / N」徽章,避免与控制行互相挤压截断。
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = Spacing.Comfortable),
-            contentAlignment = Alignment.CenterStart,
+        Surface(
+            color = headerSurfaceColor,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            QueueSourceCapsule(
-                sourceLabel = queue.sourceLabel.ifEmpty { stringResource(Res.string.listen_queue_title) },
-                positionText = posText,
-                edgeLoading = edgeLoading,
-                onClick = sourceClick,
-            )
-        }
-        // 第 2 行:左侧播放策略控制,右侧编辑/重置/清空其他与展开收起。
-        FlowRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = Spacing.Comfortable, end = Spacing.Tight),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(Spacing.Hair),
-            itemVerticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                QueuePlaybackControls(
-                    endMode = queue.endMode,
-                    order = queue.order,
-                    onCycleEndMode = onCycleEndMode,
-                    onCycleOrder = onCycleOrder,
-                    showOrder = queue.rows.size > 1,
-                )
-            }
-            if (showReset || showClearOthers || canEdit || onToggleSheet != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (showReset) {
-                        TextButton(
-                            onClick = {
-                                queue.editActions?.onReset?.invoke()
-                                editing = false
-                            },
-                            contentPadding = PaddingValues(horizontal = Spacing.Tight),
-                            modifier = Modifier.defaultMinSize(minWidth = 1.dp),
+            AdaptiveContent(modifier = Modifier.fillMaxWidth(), maxWidth = Breakpoints.MediaWidth) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (inVerticalSheet && statusBarTopDp > 0.dp && clampedMerge > 0f) {
+                        Spacer(modifier = Modifier.fillMaxWidth().height(statusBarTopDp * clampedMerge))
+                    }
+                    if (inVerticalSheet && onToggleSheet != null && handleVisibility > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(SheetDragHandleAreaHeight * handleVisibility)
+                                .clipToBounds()
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable(
+                                    interactionSource = null,
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClickLabel = stringResource(Res.string.listen_queue_title),
+                                    onClick = onToggleSheet,
+                                ),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = stringResource(Res.string.queue_reset),
-                                maxLines = 1,
-                                softWrap = false,
+                            Box(
+                                modifier = Modifier
+                                    .graphicsLayer {
+                                        alpha = handleVisibility
+                                        scaleX = 0.7f + 0.3f * handleVisibility
+                                    }
+                                    .size(width = SheetDragHandleWidth, height = SheetDragHandleHeight)
+                                    .background(
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                        shape = CircleShape,
+                                    ),
                             )
                         }
                     }
-                    if (showClearOthers) {
-                        TextButton(
-                            onClick = {
-                                queue.editActions?.onClearOthers?.invoke()
-                                editing = false
-                            },
-                            contentPadding = PaddingValues(horizontal = Spacing.Tight),
-                            modifier = Modifier.defaultMinSize(minWidth = 1.dp),
+                    // 第 1 行:融合态左端平滑滑入返回/收起键与桌面窗口控制键，右侧保持独立队列来源胶囊。
+                    val rowStartPadding = if (inVerticalSheet) {
+                        lerp(Spacing.Comfortable, Spacing.Hair, clampedMerge)
+                    } else {
+                        Spacing.Comfortable
+                    }
+                    val rowEndPadding = if (captionSlot?.buttons != null) Spacing.Hair else Spacing.Comfortable
+                    val rowMinHeight = if (inVerticalSheet) {
+                        lerp(0.dp, MergedQueueHeaderHeight, clampedMerge)
+                    } else {
+                        0.dp
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = (captionSlot?.modifier ?: Modifier)
+                            .fillMaxWidth()
+                            .heightIn(min = rowMinHeight)
+                            .padding(start = rowStartPadding, end = rowEndPadding),
+                    ) {
+                        if (inVerticalSheet && onCollapseSheet != null) {
+                            val backSlotWidth = MergedQueueBackSlotWidth * clampedMerge
+                            if (backSlotWidth > 0.5.dp) {
+                                val backLabel = stringResource(Res.string.action_back)
+                                Box(
+                                    modifier = Modifier
+                                        .width(backSlotWidth)
+                                        .clipToBounds()
+                                        .graphicsLayer { alpha = backAlpha },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    IconButton(
+                                        onClick = onCollapseSheet,
+                                        enabled = clampedMerge >= 0.4f,
+                                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = backLabel,
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f),
                         ) {
-                            Text(
-                                text = stringResource(Res.string.queue_clear_others),
-                                maxLines = 1,
-                                softWrap = false,
+                            QueueSourceCapsule(
+                                sourceLabel = queue.sourceLabel.ifEmpty { stringResource(Res.string.listen_queue_title) },
+                                positionText = posText,
+                                edgeLoading = edgeLoading,
+                                onClick = sourceClick,
+                            )
+                            Spacer(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .then(
+                                        if (captionSlot != null) {
+                                            Modifier.heightIn(min = CaptionDragHeight).windowDragArea(captionSlot.atTop)
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
                             )
                         }
+                        captionSlot?.buttons?.invoke()
                     }
-                    if (canEdit) {
-                        val editLabel = stringResource(if (editing) Res.string.action_done else Res.string.queue_edit)
-                        IconButton(
-                            onClick = { editing = !editing },
-                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                        ) {
-                            Icon(
-                                imageVector = if (editing) Icons.Filled.Check else Icons.Outlined.Edit,
-                                contentDescription = editLabel,
-                                modifier = Modifier.size(Dimens.IconInline),
+                    // 第 2 行:左侧播放策略控制,右侧编辑/重置/清空其他与展开收起。
+                    val showInlineToggle = onToggleSheet != null && clampedMerge < 0.7f
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = Spacing.Comfortable, end = Spacing.Tight),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(Spacing.Hair),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            QueuePlaybackControls(
+                                endMode = queue.endMode,
+                                order = queue.order,
+                                onCycleEndMode = onCycleEndMode,
+                                onCycleOrder = onCycleOrder,
+                                showOrder = queue.rows.size > 1,
                             )
                         }
-                    }
-                    if (onToggleSheet != null) {
-                        val toggleLabel = stringResource(
-                            if (sheetExpanded) Res.string.feed_burst_collapse else Res.string.dynamic_text_expand,
-                        )
-                        IconButton(
-                            onClick = onToggleSheet,
-                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                        ) {
-                            Icon(
-                                imageVector = if (sheetExpanded) Icons.Filled.ExpandMore else Icons.Filled.ExpandLess,
-                                contentDescription = toggleLabel,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(Dimens.IconInline),
-                            )
+                        if (showReset || showClearOthers || canEdit || showInlineToggle) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (showReset) {
+                                    TextButton(
+                                        onClick = {
+                                            queue.editActions?.onReset?.invoke()
+                                            editing = false
+                                        },
+                                        contentPadding = PaddingValues(horizontal = Spacing.Tight),
+                                        modifier = Modifier.defaultMinSize(minWidth = 1.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(Res.string.queue_reset),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                                if (showClearOthers) {
+                                    TextButton(
+                                        onClick = {
+                                            queue.editActions?.onClearOthers?.invoke()
+                                            editing = false
+                                        },
+                                        contentPadding = PaddingValues(horizontal = Spacing.Tight),
+                                        modifier = Modifier.defaultMinSize(minWidth = 1.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(Res.string.queue_clear_others),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                                if (canEdit) {
+                                    val editLabel = stringResource(if (editing) Res.string.action_done else Res.string.queue_edit)
+                                    IconButton(
+                                        onClick = { editing = !editing },
+                                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (editing) Icons.Filled.Check else Icons.Outlined.Edit,
+                                            contentDescription = editLabel,
+                                            modifier = Modifier.size(Dimens.IconInline),
+                                        )
+                                    }
+                                }
+                                if (showInlineToggle) {
+                                    val toggleLabel = stringResource(
+                                        if (sheetExpanded) Res.string.feed_burst_collapse else Res.string.dynamic_text_expand,
+                                    )
+                                    IconButton(
+                                        onClick = onToggleSheet,
+                                        modifier = Modifier
+                                            .pointerHoverIcon(PointerIcon.Hand)
+                                            .graphicsLayer { alpha = (1f - clampedMerge / 0.7f).coerceIn(0f, 1f) },
+                                    ) {
+                                        Icon(
+                                            imageVector = if (sheetExpanded) Icons.Filled.ExpandMore else Icons.Filled.ExpandLess,
+                                            contentDescription = toggleLabel,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(Dimens.IconInline),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-        // 三种状态与详情页那一段(VideoTabs 的 queueItems)同一套文案与判据。
-        when {
-            // 此刻列表里那一条是起播时的临时占位,不是队列内容,摆出来会读成"来源只有这一条"。
-            queue.enriching -> InlineProgress(
-                stringResource(Res.string.video_queue_loading),
-                Modifier.padding(horizontal = Spacing.Comfortable, vertical = Spacing.Tight),
-            )
-
-            queue.incomplete -> Row(
-                modifier = Modifier.padding(start = Spacing.Comfortable),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Spacing.Tight),
-            ) {
-                Text(
-                    text = stringResource(Res.string.video_queue_incomplete),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f, fill = false),
+        AdaptiveContent(
+            modifier = Modifier.fillMaxWidth().then(if (fillHeight) Modifier.weight(1f) else Modifier),
+            maxWidth = Breakpoints.MediaWidth,
+        ) {
+            // 三种状态与详情页那一段(VideoTabs 的 queueItems)同一套文案与判据。
+            when {
+                // 此刻列表里那一条是起播时的临时占位,不是队列内容,摆出来会读成"来源只有这一条"。
+                queue.enriching -> InlineProgress(
+                    stringResource(Res.string.video_queue_loading),
+                    Modifier.padding(horizontal = Spacing.Comfortable, vertical = Spacing.Tight),
                 )
-                TextButton(
-                    onClick = onRetryQueue,
-                    contentPadding = PaddingValues(horizontal = Spacing.Tight),
+
+                queue.incomplete -> Row(
+                    modifier = Modifier.padding(start = Spacing.Comfortable),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.Tight),
                 ) {
-                    Text(stringResource(Res.string.action_retry))
+                    Text(
+                        text = stringResource(Res.string.video_queue_incomplete),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    TextButton(
+                        onClick = onRetryQueue,
+                        contentPadding = PaddingValues(horizontal = Spacing.Tight),
+                    ) {
+                        Text(stringResource(Res.string.action_retry))
+                    }
                 }
-            }
 
-            else -> EpisodeList(
-                rows = queue.rows,
-                onSelect = onSelectEpisode,
-                edges = queue.edges,
-                playing = playing,
-                editActions = queue.editActions,
-                editing = editing,
-                errorBefore = queueState?.errorBefore == true || queue.edges?.errorBefore == true,
-                errorAfter = queueState?.errorAfter == true || queue.edges?.errorAfter == true,
-                remainingBefore = queueState?.remainingBefore ?: queue.edges?.remainingBefore,
-                remainingAfter = queueState?.remainingAfter ?: queue.edges?.remainingAfter,
-                hostedInVerticalSheet = !fillHeight,
-                contentPadding = PaddingValues(
-                    start = Spacing.Comfortable,
-                    end = Spacing.Comfortable,
-                    top = Spacing.Tight,
-                    bottom = Spacing.Tight + if (fillHeight) 0.dp else navBottom,
-                ),
-                modifier = Modifier.fillMaxWidth().then(if (fillHeight) Modifier.weight(1f) else Modifier),
-            )
+                else -> EpisodeList(
+                    rows = queue.rows,
+                    onSelect = onSelectEpisode,
+                    edges = queue.edges,
+                    playing = playing,
+                    editActions = queue.editActions,
+                    editing = editing,
+                    errorBefore = queueState?.errorBefore == true || queue.edges?.errorBefore == true,
+                    errorAfter = queueState?.errorAfter == true || queue.edges?.errorAfter == true,
+                    remainingBefore = queueState?.remainingBefore ?: queue.edges?.remainingBefore,
+                    remainingAfter = queueState?.remainingAfter ?: queue.edges?.remainingAfter,
+                    hostedInVerticalSheet = !fillHeight,
+                    contentPadding = PaddingValues(
+                        start = Spacing.Comfortable,
+                        end = Spacing.Comfortable,
+                        top = Spacing.Tight,
+                        bottom = Spacing.Tight + if (fillHeight) 0.dp else navBottom,
+                    ),
+                    modifier = Modifier.fillMaxWidth().then(if (fillHeight) Modifier.fillMaxHeight() else Modifier),
+                )
+            }
         }
     }
 }

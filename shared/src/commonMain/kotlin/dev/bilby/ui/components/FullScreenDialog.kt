@@ -19,3 +19,10 @@ internal expect fun DialogIntoDisplayCutout()
  */
 @Composable
 internal expect fun ConfigureInputDialogWindow()
+
+/**
+ * 同步模态底部面板独立 Dialog 窗口的状态栏图标明暗：
+ * 面板半开时状态栏位于暗遮罩之上使用浅色图标；上拉融入浅色顶栏后切换为深色图标。
+ */
+@Composable
+internal expect fun ConfigureSheetDialogWindow(lightStatusBars: Boolean)

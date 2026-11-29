@@ -4,6 +4,7 @@ import android.os.Build
 import android.view.WindowManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogProperties
@@ -59,5 +60,14 @@ internal actual fun ConfigureInputDialogWindow() {
             }
         }
         onDispose { }
+    }
+}
+
+@Composable
+internal actual fun ConfigureSheetDialogWindow(lightStatusBars: Boolean) {
+    val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
+    SideEffect {
+        val insets = WindowCompat.getInsetsController(dialogWindow, dialogWindow.decorView)
+        insets.isAppearanceLightStatusBars = lightStatusBars
     }
 }

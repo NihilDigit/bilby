@@ -122,6 +122,7 @@ fun NightExitHoldSheet(
     PaneSheet(
         onDismissRequest = onDismiss,
         title = title,
+        skipPartiallyExpanded = true,
     ) {
         // 必须在 PaneSheet 内部读取 LocalWindowInfo / LocalHapticFeedback / KeepScreenOn：
         // Android 上 ModalBottomSheet 与 ModalSideSheet 均为独立 Dialog 窗口，外层 Activity 窗口在弹窗打开期间

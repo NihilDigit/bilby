@@ -16,3 +16,6 @@ internal actual fun DialogIntoDisplayCutout() {
 internal actual fun ConfigureInputDialogWindow() {
     LocalWindowCaption.current?.Suppress()
 }
+
+@Composable
+internal actual fun ConfigureSheetDialogWindow(lightStatusBars: Boolean) = Unit

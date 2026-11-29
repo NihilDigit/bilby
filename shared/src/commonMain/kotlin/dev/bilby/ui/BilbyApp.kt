@@ -2840,7 +2840,6 @@ private fun BoxScope.DraftQueueOverlay(
         PaneSheet(
             onDismissRequest = { draftSheetOpen = false },
             title = stringResource(Res.string.queue_draft_summary, draftItems.size),
-            skipPartiallyExpanded = true,
             headerTrailing = {
                 TextButton(
                     onClick = {

@@ -369,7 +369,6 @@ private fun ArticleBody(
         PaneSheet(
             onDismissRequest = { outlineOpen = false },
             title = OutlineTitle,
-            skipPartiallyExpanded = true,
         ) {
             LazyColumn(
                 modifier = Modifier.fillMaxWidth().weight(1f, fill = false),

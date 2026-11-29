@@ -20,14 +20,19 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -47,26 +52,35 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.NonSkippableComposable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.neverEqualPolicy
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.window.Dialog
 import dev.bilby.resources.Res
 import dev.bilby.resources.action_back
@@ -78,9 +92,11 @@ import dev.bilby.ui.LocalWindowCaption
 import dev.bilby.ui.barsAndCutout
 import dev.bilby.ui.rememberBilbyWindowSize
 import dev.bilby.ui.rememberCaptionSlot
+import dev.bilby.ui.theme.LocalIsDarkTheme
 import dev.bilby.ui.theme.Spacing
 import dev.bilby.ui.useTwoPaneMediaLayout
 import dev.bilby.ui.windowDragArea
+import kotlinx.coroutines.launch
 
 /**
  * 两栏布局里右栏的面板层。视频页、直播间宽屏时,右栏是简介与评论,二级面板(评论详情、
@@ -269,8 +285,11 @@ private class PaneSheetScopeImpl(
 fun PaneSheet(
     onDismissRequest: () -> Unit,
     title: String? = null,
-    /** sheet 形态下跳过半开(见 [rememberExpandedSheetState])。带底栏/输入框或紧凑内容默认跳过。 */
-    skipPartiallyExpanded: Boolean = true,
+    /**
+     * sheet 形态下是否跳过半开(见 [rememberExpandedSheetState])。
+     * 带底栏(`footer != null`)或键鼠交互下始终强制跳过半开；可滚动长列表默认允许半开并可一路上拉融入顶栏。
+     */
+    skipPartiallyExpanded: Boolean = false,
     /**
      * 右栏里常驻:点左栏不收起,也不画统一标题行,标题与关闭按钮由内容自己画(如找相关)。
      */
@@ -330,17 +349,72 @@ fun PaneSheet(
         } else {
             rememberBottomSheetState(SheetValue.Hidden)
         }
-        val windowHeight = with(LocalDensity.current) {
+        val sheetScope = rememberCoroutineScope()
+        val latestDismiss by rememberUpdatedState(onDismissRequest)
+        val density = LocalDensity.current
+        val hasDesktopCaption = LocalWindowCaption.current != null
+        val desktopCaptionClearance = if (hasDesktopCaption) CaptionDragHeight + Spacing.Tight else 0.dp
+        val windowHeight = with(density) {
             LocalWindowInfo.current.containerSize.height.toDp()
         }
-        val maxSheetHeight = windowHeight * maxHeightFraction.coerceIn(MinSheetHeightFraction, 1f)
+        val clampedFraction = maxHeightFraction.coerceIn(MinSheetHeightFraction, 1f)
+        val maxSheetHeight = ((windowHeight - desktopCaptionClearance) * clampedFraction).coerceAtLeast(0.dp)
+        // 桌面窄窗口需为自绘窗口控制键留出顶部安全区，不贴顶盖住标题栏；移动端可拉满融入顶栏。
+        val canMergeWithTopBar = !hasDesktopCaption && clampedFraction >= FullMergeThresholdFraction
+        val mergeZonePx = with(density) { SheetMergeZoneHeight.toPx() }
+        val mergeFraction by remember(sheetState, mergeZonePx, canMergeWithTopBar) {
+            derivedStateOf {
+                if (!canMergeWithTopBar) {
+                    0f
+                } else {
+                    val offset = sheetState.safeOffsetOrNull() ?: return@derivedStateOf 0f
+                    computeSheetMergeFraction(offsetPx = offset, mergeZonePx = mergeZonePx)
+                }
+            }
+        }
+        val dynamicShape = remember(sheetState, mergeZonePx, canMergeWithTopBar) {
+            MergingSheetTopShape(baseTopCorner = SheetTopCornerRadius) { mergeFraction }
+        }
+        val colorScheme = MaterialTheme.colorScheme
+        val sheetContainerColor = lerp(colorScheme.surfaceContainerLow, colorScheme.surface, mergeFraction)
+        val headerBarColor = lerp(sheetContainerColor, colorScheme.surfaceContainer, mergeFraction)
+        val isDarkTheme = LocalIsDarkTheme.current
+        val useLightStatusBars = !isDarkTheme && mergeFraction >= 0.5f
+        val dismissAnimated: () -> Unit = {
+            sheetScope.launch { sheetState.hide() }.invokeOnCompletion {
+                if (!sheetState.isVisible) latestDismiss()
+            }
+        }
+        val onHandleClick: () -> Unit = {
+            sheetScope.launch {
+                if (!forceExpanded && sheetState.hasPartiallyExpandedState) {
+                    if (sheetState.currentValue == SheetValue.Expanded) {
+                        sheetState.partialExpand()
+                    } else {
+                        sheetState.expand()
+                    }
+                } else {
+                    sheetState.hide()
+                    if (!sheetState.isVisible) latestDismiss()
+                }
+            }
+        }
+
         ModalBottomSheet(
             onDismissRequest = onDismissRequest,
             sheetState = sheetState,
-            shape = MaterialTheme.shapes.extraLarge,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = dynamicShape,
+            containerColor = sheetContainerColor,
+            dragHandle = null,
             contentWindowInsets = { WindowInsets(0) },
         ) {
+            ConfigureSheetDialogWindow(lightStatusBars = useLightStatusBars)
+            val statusBarTopDp = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
+            val topInsetHeight = statusBarTopDp * mergeFraction
+            val handleVisibility = (1f - mergeFraction * 1.6f).coerceIn(0f, 1f)
+            val showHeaderRow = !persistent && (title != null || headerTrailing != null)
+            val backButtonAlpha = ((mergeFraction - 0.15f) / 0.85f).coerceIn(0f, 1f)
+
             Column(
                 modifier = modifier
                     .fillMaxWidth()
@@ -349,39 +423,110 @@ fun PaneSheet(
                     .trackPointerSource(pointers)
                     .nestedScroll(remember(pointers) { WheelStopsAtSheet(pointers) }),
             ) {
-                if (!persistent && (title != null || headerTrailing != null)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                start = Spacing.Loose,
-                                end = if (headerTrailing != null) Spacing.Cozy else Spacing.Loose,
-                                bottom = Spacing.Tight,
-                            ),
-                    ) {
-                        if (title != null) {
-                            Text(
-                                text = title,
-                                style = MaterialTheme.typography.titleMediumEmphasized,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                        } else {
-                            Spacer(Modifier.weight(1f))
+                Surface(
+                    color = headerBarColor,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        if (topInsetHeight > 0.dp) {
+                            Spacer(modifier = Modifier.fillMaxWidth().height(topInsetHeight))
                         }
-                        if (headerTrailing != null) {
+                        if (handleVisibility > 0.01f) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(SheetDragHandleAreaHeight * handleVisibility)
+                                    .clipToBounds()
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable(
+                                        interactionSource = null,
+                                        indication = null,
+                                        role = Role.Button,
+                                        onClick = onHandleClick,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .graphicsLayer {
+                                            alpha = handleVisibility
+                                            scaleX = 0.7f + 0.3f * handleVisibility
+                                        }
+                                        .size(width = SheetDragHandleWidth, height = SheetDragHandleHeight)
+                                        .background(
+                                            color = colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                            shape = CircleShape,
+                                        ),
+                                )
+                            }
+                        }
+                        if (showHeaderRow) {
+                            val headerMinHeight = lerp(SheetHeaderRestHeight, SheetHeaderMergedHeight, mergeFraction)
+                            val headerStartPadding = lerp(Spacing.Loose, Spacing.Hair, mergeFraction)
+                            val headerEndPadding = lerp(
+                                if (headerTrailing != null) Spacing.Cozy else Spacing.Loose,
+                                if (headerTrailing != null) Spacing.Tight else Spacing.Comfortable,
+                                mergeFraction,
+                            )
+                            val headerBottomPadding = lerp(Spacing.Tight, 0.dp, mergeFraction)
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(Spacing.Hair),
-                                content = headerTrailing,
-                            )
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = headerMinHeight)
+                                    .padding(
+                                        start = headerStartPadding,
+                                        end = headerEndPadding,
+                                        bottom = headerBottomPadding,
+                                    ),
+                            ) {
+                                val backSlotWidth = SheetHeaderBackSlotWidth * mergeFraction
+                                if (backSlotWidth > 0.5.dp) {
+                                    val closeLabel = stringResource(Res.string.action_close)
+                                    Box(
+                                        modifier = Modifier
+                                            .width(backSlotWidth)
+                                            .clipToBounds()
+                                            .graphicsLayer { alpha = backButtonAlpha },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        IconButton(
+                                            onClick = dismissAnimated,
+                                            enabled = mergeFraction >= 0.4f,
+                                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                contentDescription = closeLabel,
+                                                tint = colorScheme.onSurface,
+                                            )
+                                        }
+                                    }
+                                }
+                                if (title != null) {
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.titleMediumEmphasized,
+                                        color = colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                } else {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                                if (headerTrailing != null) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(Spacing.Hair),
+                                        content = headerTrailing,
+                                    )
+                                }
+                            }
                         }
+                        subheader?.invoke(this)
                     }
                 }
-                subheader?.invoke(this)
                 Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
                     PaneSheetScopeImpl(this, inPane = false).content()
                 }
@@ -530,9 +675,17 @@ private fun ModalSideSheet(
     }
 }
 
-private const val DefaultBottomSheetMaxHeightFraction = 0.88f
+private const val DefaultBottomSheetMaxHeightFraction = 1f
+private const val FullMergeThresholdFraction = 0.95f
 private const val MinSheetHeightFraction = 0.4f
 private const val ModalSideSheetScrimAlpha = 0.32f
+
+private val SheetDragHandleAreaHeight = 28.dp
+private val SheetDragHandleWidth = 32.dp
+private val SheetDragHandleHeight = 4.dp
+private val SheetHeaderRestHeight = 40.dp
+private val SheetHeaderMergedHeight = 56.dp
+private val SheetHeaderBackSlotWidth = 48.dp
 
 /** modal side sheet 的最大宽度与标题栏高度(side-sheets.md measurements 表)。 */
 private val ModalSideSheetMaxWidth = 400.dp

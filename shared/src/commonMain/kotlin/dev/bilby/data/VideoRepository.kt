@@ -111,6 +111,26 @@ data class VideoPart(val cid: Long, val index: Int, val title: String, val durat
 /** 一枚视频标签。[type] 的已知取值与各自的展示规则见 notes/video-tags.md。 */
 data class VideoTag(val name: String, val type: String)
 
+internal val VideoTag.isBgm: Boolean
+    get() = type.equals("bgm", ignoreCase = true)
+
+/**
+ * 提取 BGM 标签的纯净曲名：B 站接口常返回 `发现《歌名》` 等官端入口文案，
+ * 依次剥离前导 `发现`、首尾空白及成对外层书名号 `《...》`（若无书名号或格式变化则稳健回退）。
+ */
+internal fun VideoTag.bgmTitle(): String {
+    val raw = name.trim()
+    if (raw.isEmpty()) return ""
+    var stripped = if (raw.startsWith("发现")) raw.removePrefix("发现").trim() else raw
+    if (stripped.startsWith('《') && stripped.endsWith('》') && stripped.indexOf('》') == stripped.lastIndex) {
+        stripped = stripped.substring(1, stripped.lastIndex).trim()
+    }
+    return stripped.ifEmpty { raw }
+}
+
+/** 站内搜索与剪贴板复制共用的标签词：BGM 使用清洗后的纯净曲名，其余使用原始标签名。 */
+internal fun VideoTag.searchQuery(): String = if (isBgm) bgmTitle() else name
+
 data class SeasonEpisode(
     val cid: Long,
     val aid: Long,
