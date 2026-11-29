@@ -4542,17 +4542,25 @@ private fun CollectionRoute(
     val state by vm.state.collectAsStateWithLifecycle()
     CollectionScreen(
         title = key.name,
+        isSeason = key.isSeason,
         state = state,
         onBack = onBack,
         onLoadMore = { vm.loadMore() },
         onRefresh = vm::refresh,
-        onSortChanged = vm::onSortChanged,
+        onReversedChange = vm::setReversed,
         onVideoClick = { item ->
             val index = state.items.indexOf(item).coerceAtLeast(0)
             val page = index / SpaceRepository.COLLECTION_PAGE_SIZE + 1
             onVideoClick(
                 item.bvid,
-                QueueContext.Collection(key.mid, key.id, key.isSeason, key.name, page, sort = state.sort),
+                QueueContext.Collection(
+                    mid = key.mid,
+                    id = key.id,
+                    isSeason = key.isSeason,
+                    name = key.name,
+                    page = page,
+                    reversed = state.reversed,
+                ),
             )
         },
     )
