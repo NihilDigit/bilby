@@ -97,6 +97,13 @@ internal object WasapiAudioEnhanceHook {
     @Volatile
     private var installed = false
 
+    @Volatile
+    private var stopLatch: CountDownLatch? = null
+
+    @Volatile
+    private var anchorThread: Thread? = null
+
+    private val shutdownHookRegistered = AtomicBoolean(false)
     private val installLock = Any()
     private val loggedAudioError = AtomicBoolean(false)
 
@@ -139,12 +146,15 @@ internal object WasapiAudioEnhanceHook {
         if (installed) return true
         synchronized(installLock) {
             if (installed) return true
+            registerJvmShutdownHookOnce()
             val ready = CountDownLatch(1)
+            val stop = CountDownLatch(1)
             val success = AtomicBoolean(false)
             val thread = Thread(
                 {
                     var comInitialized = false
                     var cookie = 0
+                    var createdFactoryId = 0L
                     try {
                         val native = ComNative.load()
                         val hrInit = native.coInitializeEx.invokeExact(MemorySegment.NULL, COINIT_MULTITHREADED) as Int
@@ -163,12 +173,14 @@ internal object WasapiAudioEnhanceHook {
                             return@Thread
                         }
 
-                        val factoryPtr = ComProxies.createClassFactory(realFactory, native)
-                        if (factoryPtr == MemorySegment.NULL) {
+                        val created = ComProxies.createClassFactory(realFactory, native)
+                        if (created == null) {
                             releaseCom(realFactory)
                             ready.countDown()
                             return@Thread
                         }
+                        createdFactoryId = created.first
+                        val factoryPtr = created.second
                         val cookieSeg = Arena.ofConfined().use { arena ->
                             val outCookie = arena.allocate(JAVA_INT)
                             val hrReg = native.coRegisterClassObject.invokeExact(
@@ -185,21 +197,24 @@ internal object WasapiAudioEnhanceHook {
                             outCookie.get(JAVA_INT, 0L)
                         }
                         if (cookieSeg == null) {
-                            releaseCom(realFactory)
+                            ComProxies.disposeFactory(createdFactoryId)
+                            createdFactoryId = 0L
                             ready.countDown()
                             return@Thread
                         }
 
                         cookie = cookieSeg
+                        stopLatch = stop
                         installed = true
                         success.set(true)
                         BiliLog.d("WasapiAudioEnhanceHook installed (cookie=$cookie)")
                         ready.countDown()
 
-                        // Keep the process MTA alive until JVM exit so CoRegisterClassObject stays valid across all mpv threads.
-                        val hold = CountDownLatch(1)
+                        // Keep the process MTA alive until uninstall() / JVM shutdown hook revokes the class object
+                        // BEFORE Win32 ExitProcess (otherwise combase.dll DLL_PROCESS_DETACH invokes FFM Release stubs
+                        // after HotSpot threads have terminated, deadlocking process exit on Windows 11 ARM64).
                         try {
-                            hold.await()
+                            stop.await()
                         } catch (_: InterruptedException) {
                             // Shutdown requested
                         }
@@ -207,9 +222,15 @@ internal object WasapiAudioEnhanceHook {
                         BiliLog.w("WasapiAudioEnhanceHook installation failed, falling back to mpv volume-gain", t)
                         ready.countDown()
                     } finally {
+                        installed = false
                         if (cookie != 0) {
                             runCatching {
                                 ComNative.load().coRevokeClassObject.invokeExact(cookie) as Int
+                            }
+                        }
+                        if (createdFactoryId != 0L) {
+                            runCatching {
+                                ComProxies.disposeFactory(createdFactoryId)
                             }
                         }
                         if (comInitialized) {
@@ -223,11 +244,45 @@ internal object WasapiAudioEnhanceHook {
             ).apply {
                 isDaemon = true
             }
+            anchorThread = thread
             thread.start()
             if (!ready.await(INIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
                 BiliLog.w("WasapiAudioEnhanceHook: timed out waiting for COM anchor thread")
             }
             return success.get()
+        }
+    }
+
+    /**
+     * 在 JVM 仍在运行时主动撤销 `CoRegisterClassObject` 并平衡 MTA `CoUninitialize`，
+     * 防止进程退出阶段 `combase.dll` 在 Loader Lock 内回调已停止的 JVM FFM upcall 桩导致进程挂死。
+     */
+    fun uninstall() {
+        val threadToJoin: Thread?
+        synchronized(installLock) {
+            val stop = stopLatch
+            threadToJoin = anchorThread
+            stopLatch = null
+            anchorThread = null
+            installed = false
+            stop?.countDown()
+        }
+        if (threadToJoin != null && Thread.currentThread() !== threadToJoin) {
+            runCatching {
+                threadToJoin.join(SHUTDOWN_JOIN_MILLIS)
+            }
+        }
+    }
+
+    private fun registerJvmShutdownHookOnce() {
+        if (!shutdownHookRegistered.compareAndSet(false, true)) return
+        runCatching {
+            Runtime.getRuntime().addShutdownHook(
+                Thread(
+                    { uninstall() },
+                    "bilby-wasapi-com-shutdown",
+                ),
+            )
         }
     }
 
@@ -441,6 +496,7 @@ internal object WasapiAudioEnhanceHook {
     private const val REGCLS_MULTIPLEUSE = 1
     private const val REGCLS_AGILE = 0x10
     private const val INIT_TIMEOUT_MILLIS = 3_000L
+    private const val SHUTDOWN_JOIN_MILLIS = 2_000L
 
     private const val WAVE_FORMAT_PCM = 1
     private const val WAVE_FORMAT_IEEE_FLOAT = 3
@@ -926,7 +982,7 @@ private object ComProxies {
 
     // ---- Factory helpers ----
 
-    fun createClassFactory(realFactory: MemorySegment, native: ComNative): MemorySegment {
+    fun createClassFactory(realFactory: MemorySegment, native: ComNative): Pair<Long, MemorySegment>? {
         val proxy = ClassFactoryProxy(realFactory)
         val obj = register(proxy, classFactoryVtable)
         val ftm = Arena.ofConfined().use { arena ->
@@ -941,10 +997,15 @@ private object ComProxies {
         if (ftm == MemorySegment.NULL || ftm.address() == 0L) {
             registry.remove(proxy.id)
             proxy.dispose()
-            return MemorySegment.NULL
+            return null
         }
         proxy.attachFreeThreadedMarshaler(ftm)
-        return obj
+        return proxy.id to obj
+    }
+
+    fun disposeFactory(id: Long) {
+        val proxy = registry.remove(id) as? ClassFactoryProxy ?: return
+        proxy.disposeMarshalerAndSelf()
     }
 
     fun wrapDeviceEnumerator(real: MemorySegment): MemorySegment =
@@ -1199,6 +1260,16 @@ private class ClassFactoryProxy(real: MemorySegment) : ComProxy(real, ComGuids.I
     fun attachFreeThreadedMarshaler(marshaler: MemorySegment) {
         ftm = marshaler
         ftmQueryInterface = vtableCall(marshaler, 0, DESC_IUNKNOWN_QI)
+    }
+
+    fun disposeMarshalerAndSelf() {
+        val marshaler = ftm
+        ftm = MemorySegment.NULL
+        ftmQueryInterface = null
+        if (marshaler != MemorySegment.NULL && marshaler.address() != 0L) {
+            runCatching { releaseCom(marshaler) }
+        }
+        runCatching { releaseCom(real) }
     }
 
     override fun queryInterface(self: MemorySegment, riid: MemorySegment, ppv: MemorySegment): Int {

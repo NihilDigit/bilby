@@ -311,12 +311,17 @@ class WasapiAudioEnhanceHookTest {
             }
         }, "test-wasapi-mta-client").start()
 
-        assertTrue("WASAPI MTA client test timed out", done.await(10, TimeUnit.SECONDS))
-        failure.get()?.let { throw it }
-        assumeTrue("No active Windows audio endpoint on this host", !skippedNoEndpoint.get())
-        assertTrue("Hook should observe ReleaseBuffer (got ${WasapiAudioEnhanceHook.observedBuffers})", WasapiAudioEnhanceHook.observedBuffers >= 1)
-        assertTrue("Hook should process buffer via AudioEnhanceEngine (got ${WasapiAudioEnhanceHook.processedBuffers})", WasapiAudioEnhanceHook.processedBuffers >= 1)
-        assertTrue("Hook should observe IAudioClient::Reset (got ${WasapiAudioEnhanceHook.clientResets})", WasapiAudioEnhanceHook.clientResets >= 1)
+        try {
+            assertTrue("WASAPI MTA client test timed out", done.await(10, TimeUnit.SECONDS))
+            failure.get()?.let { throw it }
+            assumeTrue("No active Windows audio endpoint on this host", !skippedNoEndpoint.get())
+            assertTrue("Hook should observe ReleaseBuffer (got ${WasapiAudioEnhanceHook.observedBuffers})", WasapiAudioEnhanceHook.observedBuffers >= 1)
+            assertTrue("Hook should process buffer via AudioEnhanceEngine (got ${WasapiAudioEnhanceHook.processedBuffers})", WasapiAudioEnhanceHook.processedBuffers >= 1)
+            assertTrue("Hook should observe IAudioClient::Reset (got ${WasapiAudioEnhanceHook.clientResets})", WasapiAudioEnhanceHook.clientResets >= 1)
+        } finally {
+            WasapiAudioEnhanceHook.uninstall()
+            assertFalse("WasapiAudioEnhanceHook should revoke COM class object cleanly", WasapiAudioEnhanceHook.isInstalled)
+        }
     }
 
     private fun vtable(instance: MemorySegment, slot: Int, desc: FunctionDescriptor) =

@@ -180,6 +180,10 @@ tasks.named<KotlinJvmCompile>("compileKotlinDesktop") {
 tasks.named<Test>("desktopTest") {
     javaLauncher = desktopJdk
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
 }
 if (isWindowsArm64Host) {
     // Robolectric 的 native runtime 与 Conscrypt 都不提供 Windows ARM64 原生库;这里的 Robolectric
