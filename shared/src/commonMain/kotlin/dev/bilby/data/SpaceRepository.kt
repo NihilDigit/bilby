@@ -384,12 +384,13 @@ class SpaceRepository(private val client: BiliClient) {
         id: Long,
         isSeason: Boolean,
         page: Int,
+        reversed: Boolean = false,
     ): BiliResult<SpaceCollectionDetailPage> {
         val (url, params) = if (isSeason) {
             "${BiliConstants.WEB_HOST}/x/polymer/web-space/seasons_archives_list" to mapOf(
                 "mid" to mid.toString(),
                 "season_id" to id.toString(),
-                "sort_reverse" to "false",
+                "sort_reverse" to reversed.toString(),
                 "page_size" to COLLECTION_PAGE_SIZE.toString(),
                 "page_num" to page.toString(),
                 "web_location" to "333.1387",
@@ -398,7 +399,7 @@ class SpaceRepository(private val client: BiliClient) {
             "${BiliConstants.WEB_HOST}/x/series/archives" to mapOf(
                 "mid" to mid.toString(),
                 "series_id" to id.toString(),
-                "sort" to "desc",
+                "sort" to if (reversed) "asc" else "desc",
                 "ps" to COLLECTION_PAGE_SIZE.toString(),
                 "pn" to page.toString(),
                 "web_location" to "333.1387",

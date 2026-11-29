@@ -1,9 +1,12 @@
 package dev.bilby.ui.space
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -13,6 +16,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MediumFlexibleTopAppBar
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -33,10 +37,13 @@ import dev.bilby.ui.CaptionDragHeight
 import dev.bilby.ui.LocalWindowCaption
 import dev.bilby.ui.components.BilbyTooltip
 import dev.bilby.ui.components.RefreshBox
+import dev.bilby.ui.components.SortMenu
 import dev.bilby.ui.components.TopBarRefreshButton
 import dev.bilby.ui.errorTextRes
 import dev.bilby.ui.padScaffoldExceptBottom
 import dev.bilby.ui.rememberCaptionSlot
+import dev.bilby.ui.theme.Dimens
+import dev.bilby.ui.theme.Spacing
 import dev.bilby.ui.theme.tabular
 import dev.bilby.ui.windowDragArea
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,6 +58,7 @@ data class CollectionUiState(
     val items: List<SpaceVideoItem> = emptyList(),
     val page: Int = 1,
     val total: Int = 0,
+    val reversed: Boolean = false,
     val loading: Boolean = false,
     val appending: Boolean = false,
     val refreshing: Boolean = false,
@@ -72,11 +80,30 @@ class CollectionViewModel(
     private val _state = MutableStateFlow(CollectionUiState())
     val state: StateFlow<CollectionUiState> = _state.asStateFlow()
 
-    /** 刷新会把游标退回第一页。代次让迟到的旧第一页即使参数相同也写不回来。 */
+    /** 刷新或切换排序会把游标退回第一页。代次让迟到的旧响应即使参数相同也写不回来。 */
     private var generation = 0L
 
     init {
         loadMore()
+    }
+
+    fun setReversed(reversed: Boolean) {
+        if (reversed == _state.value.reversed) return
+        generation++
+        _state.update {
+            it.copy(
+                reversed = reversed,
+                items = emptyList(),
+                page = 1,
+                loading = false,
+                appending = false,
+                refreshing = false,
+                hasMore = true,
+                error = null,
+                errorRes = null,
+            )
+        }
+        loadMore(replace = true)
     }
 
     fun refresh() {
@@ -96,12 +123,24 @@ class CollectionViewModel(
         if (current.loading || current.appending || !current.hasMore) return
         val firstPage = replace || current.items.isEmpty()
         val requestedPage = if (replace) 1 else current.page
+        val requestedReversed = current.reversed
         val requestedGeneration = generation
         _state.update { it.copy(loading = firstPage, appending = !firstPage, error = null, errorRes = null) }
         viewModelScope.launch {
-            val result = repository.loadCollectionDetail(mid, id, isSeason, requestedPage)
+            val result = repository.loadCollectionDetail(
+                mid = mid,
+                id = id,
+                isSeason = isSeason,
+                page = requestedPage,
+                reversed = requestedReversed,
+            )
             _state.update { state ->
-                if (requestedGeneration != generation || state.page != requestedPage) return@update state
+                if (requestedGeneration != generation ||
+                    state.page != requestedPage ||
+                    state.reversed != requestedReversed
+                ) {
+                    return@update state
+                }
                 when (result) {
                     is BiliResult.Ok -> {
                         val pageItems = result.value.items
@@ -134,21 +173,33 @@ class CollectionViewModel(
     }
 }
 
+private val SeasonSortOptions = listOf(
+    false to Res.string.collection_sort_default,
+    true to Res.string.collection_sort_reverse,
+)
+
+private val SeriesSortOptions = listOf(
+    false to Res.string.collection_sort_newest,
+    true to Res.string.collection_sort_oldest,
+)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun CollectionScreen(
     title: String,
+    isSeason: Boolean,
     state: CollectionUiState,
     onBack: () -> Unit,
     onLoadMore: () -> Unit,
     onRefresh: () -> Unit,
+    onReversedChange: (Boolean) -> Unit,
     onVideoClick: (SpaceVideoItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val totalCount = state.total.takeIf { it > 0 } ?: state.items.size
-    val subtitle = if (totalCount > 0) stringResource(Res.string.collection_total_count, totalCount) else null
     val errorText = state.errorRes?.let { stringResource(it) } ?: state.error
+    val sortOptions = if (isSeason) SeasonSortOptions else SeriesSortOptions
 
     Scaffold(
         modifier = modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -168,17 +219,6 @@ fun CollectionScreen(
                     ) {
                         Text(
                             text = title,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                },
-                subtitle = subtitle?.let { countLabel ->
-                    {
-                        Text(
-                            text = countLabel,
-                            style = MaterialTheme.typography.bodyMedium.tabular,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -218,7 +258,65 @@ fun CollectionScreen(
                 emptyText = stringResource(Res.string.space_empty_collection_detail),
                 onLoadMore = onLoadMore,
                 onVideoClick = onVideoClick,
+                header = if (totalCount > 0) {
+                    {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(Spacing.Tight),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = Spacing.Hair, bottom = Spacing.Tight),
+                        ) {
+                            CollectionHeaderBar(
+                                totalCount = totalCount,
+                                reversed = state.reversed,
+                                sortOptions = sortOptions,
+                                onReversedChange = onReversedChange,
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
                 modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun CollectionHeaderBar(
+    totalCount: Int,
+    reversed: Boolean,
+    sortOptions: List<Pair<Boolean, StringResource>>,
+    onReversedChange: (Boolean) -> Unit,
+) {
+    val summaryText = if (totalCount > 0) stringResource(Res.string.collection_total_count, totalCount) else ""
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.Tight),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = Dimens.MinTouchTarget)
+                .padding(start = Spacing.Comfortable, end = Spacing.Tight, top = Spacing.Hair, bottom = Spacing.Hair),
+        ) {
+            Text(
+                text = summaryText,
+                style = MaterialTheme.typography.titleSmallEmphasized.tabular,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            SortMenu(
+                options = sortOptions,
+                selected = reversed,
+                onSelect = onReversedChange,
             )
         }
     }

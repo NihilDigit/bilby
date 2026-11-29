@@ -52,7 +52,7 @@ class QueueSourceRepository(
         // 这条就挪到了下一页。
         is QueueContext.UpDynamics -> openUpDynamics(context, bvid)
         is QueueContext.Collection -> openFeed(
-            feed = collectionFeed(context.mid, context.id, context.isSeason, context.page),
+            feed = collectionFeed(context.mid, context.id, context.isSeason, context.page, reversed = context.reversed),
             bvid = bvid,
             label = collectionLabel(context.isSeason, context.name),
             source = QueueSource(context.mid, context.id, context.isSeason, context.name),
@@ -211,9 +211,16 @@ class QueueSourceRepository(
             getString(Res.string.queue_source_series, name)
         }
 
-    private fun collectionFeed(mid: Long, id: Long, isSeason: Boolean, anchorPage: Int, fallbackUpName: String = "") =
+    private fun collectionFeed(
+        mid: Long,
+        id: Long,
+        isSeason: Boolean,
+        anchorPage: Int,
+        reversed: Boolean = false,
+        fallbackUpName: String = "",
+    ) =
         PagedFeed(anchorPage, SpaceRepository.COLLECTION_PAGE_SIZE) { page ->
-            when (val r = spaceRepository.loadCollectionDetail(mid, id, isSeason, page)) {
+            when (val r = spaceRepository.loadCollectionDetail(mid, id, isSeason, page, reversed = reversed)) {
                 is BiliResult.Ok -> FeedPage(
                     items = r.value.items.map { it.toQueueItem(fallbackUpName = fallbackUpName) },
                     hasMore = page * SpaceRepository.COLLECTION_PAGE_SIZE < r.value.total && r.value.items.isNotEmpty(),
