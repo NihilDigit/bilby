@@ -11,6 +11,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import dev.bilby.BiliLog
+import dev.bilby.player.MAX_VOLUME_SCALE
+import dev.bilby.player.PlaybackHost
+import dev.bilby.ui.LocalPlaybackHost
 import kotlin.math.roundToInt
 
 /**
@@ -72,8 +75,11 @@ internal class WindowBrightness(private val window: Window?) : LevelControl {
     }
 }
 
-/** 媒体音量。走 [AudioManager]，是真正的系统音量,不是播放器内部的增益。 */
-internal class MediaVolume(context: Context) : LevelControl {
+/** 媒体音量：0..100% 走系统 [AudioManager]，超过 100% 顺延至 200% 走播放器软件增益。 */
+internal class MediaVolume(
+    context: Context,
+    private val host: PlaybackHost,
+) : LevelControl {
 
     private val audioManager = context.getSystemService(AudioManager::class.java)
 
@@ -81,8 +87,13 @@ internal class MediaVolume(context: Context) : LevelControl {
     private val max: Int = (audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15)
         .coerceAtLeast(1)
 
-    override fun current(): Float =
-        (audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0).toFloat() / max
+    override val maxValue: Float = MAX_VOLUME_SCALE
+
+    override fun current(): Float {
+        val sys = (audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0).toFloat() / max
+        val boost = host.volumeBoost.value.coerceIn(1f, MAX_VOLUME_SCALE)
+        return if (sys >= 1f && boost > 1f) boost else sys.coerceIn(0f, 1f)
+    }
 
     /**
      * 不带 `FLAG_SHOW_UI`:系统那条音量条会盖在画面上,而我们自己已经画了一个浮层,
@@ -92,7 +103,19 @@ internal class MediaVolume(context: Context) : LevelControl {
      * 按 DESIGN 8 留一行日志。
      */
     override fun set(fraction: Float) {
-        val index = (fraction.coerceIn(0f, 1f) * max).roundToInt().coerceIn(0, max)
+        val clamped = fraction.coerceIn(0f, MAX_VOLUME_SCALE)
+        if (clamped <= 1f) {
+            if (host.volumeBoost.value > 1f) host.setVolumeBoost(1f)
+            val index = (clamped * max).roundToInt().coerceIn(0, max)
+            setSystemVolume(index)
+        } else {
+            val cur = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: max
+            if (cur < max) setSystemVolume(max)
+            host.setVolumeBoost(clamped)
+        }
+    }
+
+    private fun setSystemVolume(index: Int) {
         runCatching {
             audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0)
         }.onFailure { BiliLog.w("设置媒体音量失败(index=$index),可能处于勿扰模式", it) }
@@ -111,5 +134,6 @@ internal actual fun rememberWindowBrightness(): LevelControl? {
 @Composable
 internal actual fun rememberMediaVolume(): LevelControl? {
     val context = LocalContext.current
-    return remember(context) { MediaVolume(context) }
+    val host = LocalPlaybackHost.current
+    return remember(context, host) { MediaVolume(context, host) }
 }

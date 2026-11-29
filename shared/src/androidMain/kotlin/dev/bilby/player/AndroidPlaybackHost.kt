@@ -19,6 +19,9 @@ class AndroidPlaybackHost(context: Context) : PlaybackHost {
     override val state: StateFlow<AudioPlaybackUiState> get() = AudioPlaybackService.state
     override val positionTicks: StateFlow<PositionTick> get() = AudioPlaybackService.positionTicks
     override val sleepTimerState: StateFlow<SleepTimerState> get() = AudioPlaybackService.sleepTimerState
+    override val volumeBoost: StateFlow<Float> get() = AudioPlaybackService.volumeBoost
+
+    override fun setVolumeBoost(boost: Float) = AudioPlaybackService.setVolumeBoost(boost)
 
     override fun currentPositionMillis(): Long? = AudioPlaybackService.currentPositionMillis()
 

@@ -62,6 +62,9 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import dev.bilby.data.AudioEnhancePrefs
+import dev.bilby.data.AudioEnhancePrefsEditor
+import dev.bilby.data.AudioNormalizationMode
 import dev.bilby.data.DanmakuPrefs
 import dev.bilby.data.DanmakuPrefsEditor
 import dev.bilby.data.SettingsStore
@@ -120,6 +123,8 @@ internal fun PlayerSettingsContent(
     audioOptions: List<Int> = emptyList(),
     currentAudio: Int = 0,
     onAudioChange: (Int) -> Unit = {},
+    audioEnhancePrefs: AudioEnhancePrefs = AudioEnhancePrefs(),
+    audioEnhanceEditor: AudioEnhancePrefsEditor? = null,
     danmakuPrefs: DanmakuPrefs = DanmakuPrefs(),
     danmakuEditor: DanmakuPrefsEditor? = null,
     sleepTimer: SleepTimerState = SleepTimerState(),
@@ -178,6 +183,10 @@ internal fun PlayerSettingsContent(
             )
         }
 
+        if ((only == null || only == PlayerSettingsSection.Audio) && audioEnhanceEditor != null) {
+            AudioEnhanceSection(audioEnhancePrefs, audioEnhanceEditor)
+        }
+
         if ((only == null || only == PlayerSettingsSection.Subtitle) && subtitleTracks.isNotEmpty()) {
             if (titled) SectionTitle(stringResource(Res.string.player_subtitle))
             val offLabel = stringResource(Res.string.player_subtitle_off)
@@ -222,12 +231,17 @@ internal fun LiveSettingsContent(
     onQualityChange: (Int) -> Unit,
     danmakuPrefs: DanmakuPrefs,
     danmakuEditor: DanmakuPrefsEditor,
+    audioEnhancePrefs: AudioEnhancePrefs = AudioEnhancePrefs(),
+    audioEnhanceEditor: AudioEnhancePrefsEditor? = null,
     modifier: Modifier = Modifier,
     only: PlayerSettingsSection? = null,
 ) {
     PanelColumn(modifier) {
         if (only == null || only == PlayerSettingsSection.Quality) {
             QualitySection(qualities, currentQuality, onQualityChange, titled = only == null)
+        }
+        if ((only == null || only == PlayerSettingsSection.Audio) && audioEnhanceEditor != null) {
+            AudioEnhanceSection(audioEnhancePrefs, audioEnhanceEditor)
         }
         if (only == null || only == PlayerSettingsSection.Danmaku) DanmakuSettingsSection(danmakuPrefs, danmakuEditor)
     }
@@ -257,10 +271,11 @@ internal fun BoxScope.PlayerSettingsHost(
 ) {
     val sheetTitle = if (only == PlayerSettingsSection.SleepTimer) null else playerSettingsTitle(only)
     if (isFullscreen) {
-        // 窄的那一档只给一列短选项的单选段;弹幕、字幕(含滑块)、倍速、定时关闭需要更宽面板。
+        // 窄的那一档只给一列短选项的单选段;弹幕、字幕(含滑块)、音频(含三段响度选择)、倍速、定时关闭需要更宽面板。
         val narrow = only != null &&
             only != PlayerSettingsSection.Danmaku &&
             only != PlayerSettingsSection.Subtitle &&
+            only != PlayerSettingsSection.Audio &&
             only != PlayerSettingsSection.Speed &&
             only != PlayerSettingsSection.SleepTimer
         PlayerSidePanel(visible = open, onDismiss = onDismiss, narrow = narrow) {
@@ -657,6 +672,52 @@ private fun PanelColumn(modifier: Modifier, content: @Composable ColumnScope.() 
             ),
         content = content,
     )
+}
+
+@Composable
+private fun AudioEnhanceSection(
+    prefs: AudioEnhancePrefs,
+    editor: AudioEnhancePrefsEditor,
+) {
+    SectionTitle(stringResource(Res.string.player_audio_normalization))
+    val normOff = stringResource(Res.string.player_audio_normalization_off)
+    val normStandard = stringResource(Res.string.player_audio_normalization_standard)
+    val normDynamic = stringResource(Res.string.player_audio_normalization_dynamic)
+    ConnectedChoices(
+        options = AudioNormalizationMode.entries,
+        selected = { it == prefs.normalization },
+        onSelect = editor::setNormalization,
+        label = {
+            when (it) {
+                AudioNormalizationMode.Off -> normOff
+                AudioNormalizationMode.Standard -> normStandard
+                AudioNormalizationMode.Dynamic -> normDynamic
+            }
+        },
+    )
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = Dimens.MinTouchTarget)
+            .padding(top = Spacing.Cozy)
+            .toggleable(value = prefs.denoise, role = Role.Switch, onValueChange = editor::setDenoise),
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = Spacing.Cozy)) {
+            Text(
+                stringResource(Res.string.player_audio_denoise),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                stringResource(Res.string.player_audio_denoise_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = prefs.denoise, onCheckedChange = null)
+    }
 }
 
 @Composable

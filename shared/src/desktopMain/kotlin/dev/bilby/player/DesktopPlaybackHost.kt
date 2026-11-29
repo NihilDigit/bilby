@@ -5,6 +5,8 @@ import dev.bilby.BiliLog
 import dev.bilby.BvidCodec
 import dev.bilby.api.BiliConstants
 import dev.bilby.api.BiliResult
+import dev.bilby.data.AudioEnhancePrefs
+import dev.bilby.data.AudioNormalizationMode
 import dev.bilby.data.OpenedQueue
 import dev.bilby.data.PlayEndMode
 import dev.bilby.data.PlayInfo
@@ -159,6 +161,8 @@ class DesktopPlaybackHost(
     private var endMode: PlayEndMode = PlayEndMode.Continue
     private var defaultOrder: QueueOrder = QueueOrder.Forward
     private var frameOrderTouched: Boolean = false
+    private var audioEnhancePrefs: AudioEnhancePrefs = AudioEnhancePrefs()
+    private var currentTrackVolume: PlayVolumeInfo? = null
 
     private fun ensurePrefsLoaded() {
         if (prefsInitialized) return
@@ -178,8 +182,14 @@ class DesktopPlaybackHost(
         scope.launch {
             val audio = container().settings.desktopAudioPrefs.first()
             if (!audioTouched) {
-                _softwareVolume.value = audio.volume.coerceIn(0f, 1f)
+                _softwareVolume.value = audio.volume.coerceIn(0f, MAX_VOLUME_SCALE)
                 _softwareMuted.value = audio.muted
+                applyAudioToPlayer()
+            }
+        }
+        scope.launch {
+            container().settings.audioEnhancePrefs.collect { prefs ->
+                audioEnhancePrefs = prefs
                 applyAudioToPlayer()
             }
         }
@@ -229,8 +239,8 @@ class DesktopPlaybackHost(
     override fun currentPositionMillis(): Long? = player?.takeIf { loadedMediaId != null }?.observedPositionMillis
 
     /**
-     * 播放器自己的音量,0..1。桌面没有应用能直接调的系统媒体音量,调的是 mpv 的软件增益;
-     * 上限取 100,不用 mpv 允许的放大区间,放大会削波。
+     * 播放器自己的音量，0..2（支持最高 200%）。0..100% 走 mpv 基础 `volume`，
+     * 超过 100% 部分转为精确线性振幅分贝增益写入 `volume-gain`，避免 mpv 立方缩放爆音。
      */
     var volume: Float
         get() = if (_softwareMuted.value) 0f else _softwareVolume.value
@@ -239,7 +249,7 @@ class DesktopPlaybackHost(
     override fun setSoftwareVolume(volume: Float) {
         ensurePrefsLoaded()
         audioTouched = true
-        val clamped = volume.coerceIn(0f, 1f)
+        val clamped = volume.coerceIn(0f, MAX_VOLUME_SCALE)
         _softwareVolume.value = clamped
         if (clamped > 0f && _softwareMuted.value) {
             _softwareMuted.value = false
@@ -261,8 +271,35 @@ class DesktopPlaybackHost(
     }
 
     private fun applyAudioToPlayer() {
+        val vol = _softwareVolume.value.coerceIn(0f, MAX_VOLUME_SCALE)
+        val baseVolume = vol.coerceAtMost(1f) * 100.0
+        val normEnabled = audioEnhancePrefs.normalization != AudioNormalizationMode.Off
+        val hookActive = !silentAudioOutput && WasapiAudioEnhanceHook.isInstalled
+        if (hookActive) {
+            WasapiAudioEnhanceHook.updateConfig(
+                DesktopAudioEnhanceConfig(
+                    volumeBoost = vol.coerceIn(1f, MAX_VOLUME_SCALE),
+                    normalization = audioEnhancePrefs.normalization,
+                    loudnessGainDb = if (normEnabled) computeLoudnessGainDb(currentTrackVolume, peakLimit = false) else 0.0,
+                    denoise = audioEnhancePrefs.denoise,
+                ),
+            )
+        }
         val mpv = player?.mpv ?: return
-        mpv.setPropertyDouble("volume", _softwareVolume.value * 100.0)
+        if (hookActive) {
+            // 0..100% 走 WASAPI 会话音量（ISimpleAudioVolume，位于后处理之后）；100%..200% 增益、
+            // EBU R128、动态稳定 DRC、人声降噪与防破音软限幅全部由 WasapiAudioEnhanceHook 内的 AudioEnhanceEngine 处理。
+            mpv.setPropertyDouble("volume", baseVolume)
+            mpv.setPropertyDouble("volume-gain", 0.0)
+            mpv.setPropertyString("mute", if (_softwareMuted.value) "yes" else "no")
+            return
+        }
+        // 非 Windows 或 COM 挂接失败时的安全退路：保留峰值受限的静态增益，不调用 mediamp 缺失的 avfilter 滤镜。
+        val boostDb = volumeBoostDb(vol)
+        val normDb = if (normEnabled) computeLoudnessGainDb(currentTrackVolume, peakLimit = true) else 0.0
+        val totalGainDb = (boostDb + normDb).coerceIn(-24.0, 24.0)
+        mpv.setPropertyDouble("volume", baseVolume)
+        mpv.setPropertyDouble("volume-gain", totalGainDb)
         mpv.setPropertyString("mute", if (_softwareMuted.value || silentAudioOutput) "yes" else "no")
     }
 
@@ -331,6 +368,9 @@ class DesktopPlaybackHost(
     override fun connect(onConnected: (PlayerHandle) -> Unit): PlayerConnection {
         ensurePrefsLoaded()
         val handle = handle ?: run {
+            if (!silentAudioOutput) {
+                WasapiAudioEnhanceHook.ensureInstalled()
+            }
             val created = DesktopPlayer(scope.coroutineContext, silentAudioOutput = silentAudioOutput)
             player = created
             applyAudioToPlayer()
@@ -1007,7 +1047,10 @@ class DesktopPlaybackHost(
             loadedMediaId = item.bvid
             loadedCid = resolved.cid
             playInfo = resolved.playInfo
+            currentTrackVolume = resolved.playInfo?.volume
             currentQuality = resolved.quality
+            WasapiAudioEnhanceHook.requestEngineReset()
+            applyAudioToPlayer()
             publishState()
             val play = pendingPlayWhenReady ?: playWhenReady
             PlayerLog.d("desktop open id=${item.bvid} cid=${resolved.cid} q=${resolved.quality} start=${resolved.startMillis}")
@@ -1220,7 +1263,9 @@ class DesktopPlaybackHost(
         loadedCid = 0
         loadedParts = emptyList()
         playInfo = null
+        currentTrackVolume = null
         currentQuality = 0
+        WasapiAudioEnhanceHook.requestEngineReset()
         setCloudResume(null)
     }
 

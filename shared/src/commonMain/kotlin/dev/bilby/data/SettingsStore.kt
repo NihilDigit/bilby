@@ -77,19 +77,35 @@ class SettingsStore(private val store: DataStore<Preferences>) {
         }
     }
 
-    /** 桌面端 mpv 的软件音量与静音开关。Android 走系统媒体音量,不读这里。 */
+    /** 桌面端 mpv 的软件音量（0..2，支持 200%）与静音开关。Android 走系统媒体音量，不读这里。 */
     val desktopAudioPrefs: Flow<DesktopAudioPrefs> = store.data.map { p ->
         DesktopAudioPrefs(
-            volume = (p[KEY_DESKTOP_VOLUME] ?: 1f).coerceIn(0f, 1f),
+            volume = (p[KEY_DESKTOP_VOLUME] ?: 1f).coerceIn(0f, dev.bilby.player.MAX_VOLUME_SCALE),
             muted = p[KEY_DESKTOP_MUTED] ?: false,
         )
     }
 
     suspend fun saveDesktopAudio(volume: Float, muted: Boolean) {
         store.edit { p ->
-            p[KEY_DESKTOP_VOLUME] = volume.coerceIn(0f, 1f)
+            p[KEY_DESKTOP_VOLUME] = volume.coerceIn(0f, dev.bilby.player.MAX_VOLUME_SCALE)
             p[KEY_DESKTOP_MUTED] = muted
         }
+    }
+
+    /** 播放设置面板里的音频增强配置（响度均衡与人声降噪），双端跨会话持久化。 */
+    val audioEnhancePrefs: Flow<AudioEnhancePrefs> = store.data.map { p ->
+        AudioEnhancePrefs(
+            normalization = AudioNormalizationMode.fromKey(p[KEY_AUDIO_NORMALIZATION]),
+            denoise = p[KEY_AUDIO_DENOISE] ?: false,
+        )
+    }
+
+    suspend fun saveAudioNormalization(mode: AudioNormalizationMode) {
+        store.edit { p -> p[KEY_AUDIO_NORMALIZATION] = mode.key }
+    }
+
+    suspend fun saveAudioDenoise(enabled: Boolean) {
+        store.edit { p -> p[KEY_AUDIO_DENOISE] = enabled }
     }
 
     /**
@@ -763,6 +779,8 @@ class SettingsStore(private val store: DataStore<Preferences>) {
         private val KEY_SHUFFLED = booleanPreferencesKey("playback_shuffled")
         private val KEY_DESKTOP_VOLUME = floatPreferencesKey("desktop_volume")
         private val KEY_DESKTOP_MUTED = booleanPreferencesKey("desktop_muted")
+        private val KEY_AUDIO_NORMALIZATION = stringPreferencesKey("player_audio_normalization")
+        private val KEY_AUDIO_DENOISE = booleanPreferencesKey("player_audio_denoise")
 
         private val KEY_LLM_BASE_URL = stringPreferencesKey("llm_base_url")
         private val KEY_LLM_API_KEY = stringPreferencesKey("llm_api_key")
@@ -1008,6 +1026,43 @@ data class DesktopAudioPrefs(
     val volume: Float = 1f,
     val muted: Boolean = false,
 )
+
+/** 响度规格化档位：关闭、标准（EBU R128 跨视频均衡）、动态稳定（EBU R128 叠加实时 DRC）。 */
+enum class AudioNormalizationMode(val key: String) {
+    Off("off"),
+    Standard("standard"),
+    Dynamic("dynamic"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): AudioNormalizationMode =
+            entries.firstOrNull { it.key == key } ?: Off
+    }
+}
+
+/** 播放设置面板中的持久化音频增强配置。 */
+data class AudioEnhancePrefs(
+    val normalization: AudioNormalizationMode = AudioNormalizationMode.Off,
+    val denoise: Boolean = false,
+)
+
+interface AudioEnhancePrefsEditor {
+    fun setNormalization(mode: AudioNormalizationMode)
+    fun setDenoise(enabled: Boolean)
+}
+
+class StoredAudioEnhancePrefsEditor(
+    private val settings: SettingsStore,
+    private val scope: kotlinx.coroutines.CoroutineScope,
+) : AudioEnhancePrefsEditor {
+    override fun setNormalization(mode: AudioNormalizationMode) {
+        scope.launch { settings.saveAudioNormalization(mode) }
+    }
+
+    override fun setDenoise(enabled: Boolean) {
+        scope.launch { settings.saveAudioDenoise(enabled) }
+    }
+}
 
 /** 可拖宽的侧栏。[widthDp] 为 null 是从没拖过,宽度由界面取默认值。 */
 data class SideSheetPrefs(val open: Boolean = false, val widthDp: Float? = null)

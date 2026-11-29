@@ -75,11 +75,15 @@ object PlayerFactory {
      * **只有 [AudioPlaybackService] 该调它**。全 app 一个播放器(DESIGN 2.4b),UI 要播放器就
      * 连 MediaController;再调一次这里就又有了两个会同时发声的播放器。
      */
-    fun createPlayer(context: Context, mediaSourceFactory: MediaSource.Factory): ExoPlayer {
+    fun createPlayer(
+        context: Context,
+        mediaSourceFactory: MediaSource.Factory,
+        enhanceProcessor: AudioEnhanceProcessor = AudioEnhanceProcessor(),
+    ): ExoPlayer {
         DeviceCodecs.logOnce()
         val forced = SpeedAlgorithmSelector.forcedAlgorithm(context)
         if (forced != null) PlayerLog.d("倍速算法被强制为 $forced(debug 开关)")
-        return ExoPlayer.Builder(context, renderersFactory(context, forced))
+        return ExoPlayer.Builder(context, renderersFactory(context, forced, enhanceProcessor))
             // 队列项没有 URI,能把它变成流的只有这一个工厂(见 [BilbyMediaSourceFactory])。
             .setMediaSourceFactory(mediaSourceFactory)
             .build()
@@ -104,7 +108,11 @@ object PlayerFactory {
      *   直接抛 `DecoderInitializationException`,在我们这儿会被 `onPlayerError` 当成取流失败
      *   跳到下一条——一条本可以软解播出来的视频被静默跳过。打开后先试下一个解码器,实在不行才报错。
      */
-    private fun renderersFactory(context: Context, forced: SpeedAlgorithm?): RenderersFactory =
+    private fun renderersFactory(
+        context: Context,
+        forced: SpeedAlgorithm?,
+        enhanceProcessor: AudioEnhanceProcessor,
+    ): RenderersFactory =
         object : DefaultRenderersFactory(context) {
             /**
              * 只放一个 [FlacInputSizeAudioRenderer],不调 super。
@@ -140,7 +148,7 @@ object PlayerFactory {
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean,
             ): AudioSink {
-                val chain = SpeedAudioProcessorChain(forced)
+                val chain = SpeedAudioProcessorChain(forced, enhanceProcessor)
                 chain.speedProcessor.onStateChanged = { state ->
                     // 音频线程回调。只在算法真的变化时到达,不是每个缓冲区。
                     _techInfo.value = _techInfo.value.copy(

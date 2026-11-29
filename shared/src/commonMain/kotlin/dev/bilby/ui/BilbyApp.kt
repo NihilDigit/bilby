@@ -4965,6 +4965,7 @@ private fun VideoPane(
     val subtitleLan by vm.subtitleLan.collectAsStateWithLifecycle()
     val subtitleCues by vm.subtitleCues.collectAsStateWithLifecycle()
     val subtitlePrefs by vm.subtitlePrefs.collectAsStateWithLifecycle()
+    val audioEnhancePrefs by vm.audioEnhancePrefs.collectAsStateWithLifecycle()
     val danmakuPrefs by vm.danmakuPrefs.collectAsStateWithLifecycle()
     val danmakuPool by vm.danmakuPool.collectAsStateWithLifecycle()
     val cached by vm.cached.collectAsStateWithLifecycle()
@@ -5052,6 +5053,8 @@ private fun VideoPane(
         onSelectSubtitle = vm::selectSubtitle,
         subtitlePrefs = subtitlePrefs,
         subtitleEditor = vm.subtitleEditor,
+        audioEnhancePrefs = audioEnhancePrefs,
+        audioEnhanceEditor = vm.audioEnhanceEditor,
         staffFollowed = staffFollowed,
         onFollowStaff = vm::followStaff,
         danmakuPrefs = danmakuPrefs,

@@ -69,13 +69,14 @@ internal object SpeedAlgorithmSelector {
 @UnstableApi
 internal class SpeedAudioProcessorChain(
     forced: SpeedAlgorithm? = null,
+    val enhanceProcessor: AudioEnhanceProcessor = AudioEnhanceProcessor(),
 ) : AudioProcessorChain {
 
     private val silenceSkipping = SilenceSkippingAudioProcessor()
     val speedProcessor = ResilientSpeedProcessor(forced)
 
     override fun getAudioProcessors(): Array<AudioProcessor> =
-        arrayOf(silenceSkipping, speedProcessor)
+        arrayOf(silenceSkipping, speedProcessor, enhanceProcessor)
 
     override fun applyPlaybackParameters(playbackParameters: PlaybackParameters): PlaybackParameters {
         speedProcessor.setSpeed(playbackParameters.speed)

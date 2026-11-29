@@ -30,6 +30,11 @@ class DesktopPlayer(
                 // 限制 mpv 解复用器前后缓存上限，防止长时间播放或高码率流导致内存无界增长。
                 handle.option("demuxer-max-bytes", "64MiB")
                 handle.option("demuxer-max-back-bytes", "16MiB")
+                // 0..100% 走 mpv 基础 volume，超过 100% 与 EBU R128 补偿叠加走精确 dB 级 volume-gain，
+                // 避免 mpv volume>100 的立方曲线放大导致削波失真。
+                handle.option("volume-max", "100")
+                handle.option("volume-gain-max", "24")
+                handle.option("volume-gain-min", "-24")
             },
         )
         mpv = checkNotNull(captured) { "mediamp did not hand out its MPVHandle during construction" }

@@ -180,6 +180,10 @@ interface PlaybackHost {
     fun setSoftwareMuted(muted: Boolean) {}
     fun toggleSoftwareMute() = setSoftwareMuted(!softwareMuted.value)
 
+    /** Android 端超过系统 100% 音量后的软件增益倍率（1.0..2.0）。桌面端直接经 [softwareVolume] 覆盖 0..2.0。 */
+    val volumeBoost: StateFlow<Float> get() = DefaultVolumeBoost
+    fun setVolumeBoost(boost: Float) {}
+
     /** 此刻的播放位置,服务没起来时为 null。弹幕逐帧读它。 */
     fun currentPositionMillis(): Long?
 
@@ -204,3 +208,4 @@ interface PlaybackHost {
 
 private val DefaultSoftwareVolume: StateFlow<Float> = MutableStateFlow(1f)
 private val DefaultSoftwareMuted: StateFlow<Boolean> = MutableStateFlow(false)
+private val DefaultVolumeBoost: StateFlow<Float> = MutableStateFlow(1f)

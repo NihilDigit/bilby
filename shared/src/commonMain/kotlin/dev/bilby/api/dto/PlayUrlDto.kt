@@ -36,6 +36,19 @@ data class PlayUrlDto(
     @SerialName("last_play_time") val lastPlayTime: Long = 0,
     /** 上次播放到哪一 P。多 P 视频进入播放页时用它决定默认 cid。 */
     @SerialName("last_play_cid") val lastPlayCid: Long = 0,
+    /** 传 `voice_balance=1` 时返回的 EBU R128 响度元数据（notes/playurl-volume.md）。 */
+    val volume: PlayVolumeDto? = null,
+)
+
+@Serializable
+data class PlayVolumeDto(
+    @SerialName("measured_i") val measuredI: Double = 0.0,
+    @SerialName("measured_lra") val measuredLra: Double = 0.0,
+    @SerialName("measured_tp") val measuredTp: Double = 0.0,
+    @SerialName("measured_threshold") val measuredThreshold: Double = 0.0,
+    @SerialName("target_offset") val targetOffset: Double = 0.0,
+    @SerialName("target_i") val targetI: Double = -14.0,
+    @SerialName("target_tp") val targetTp: Double = -1.0,
 )
 
 /** 按清晰度反查该档支持哪些编码,是画质菜单和"这档有没有 AV1"的依据(notes §3.3)。 */

@@ -159,6 +159,8 @@ data class PlayInfo(
      * "几乎没人看"的片尾(见 [pbpFinishedThresholdMillis])时扩到片尾起点。
      */
     val finishedThresholdMillis: Long = finishedThresholdMillis(durationMillis),
+    /** 服务端 EBU R128 响度测量值（`voice_balance=1`，notes/playurl-volume.md）；未下发或直播时为 null。 */
+    val volume: dev.bilby.player.PlayVolumeInfo? = null,
 )
 
 data class QualityOption(val quality: Int, val label: String)
@@ -342,6 +344,17 @@ class VideoRepository(private val client: BiliClient) {
                             availableQualities = dto.qualityOptions(),
                             durationMillis = durationMillis,
                             finishedThresholdMillis = thresholdMillis,
+                            volume = dto.volume?.let { v ->
+                                dev.bilby.player.PlayVolumeInfo(
+                                    measuredI = v.measuredI,
+                                    measuredLra = v.measuredLra,
+                                    measuredTp = v.measuredTp,
+                                    measuredThreshold = v.measuredThreshold,
+                                    targetOffset = v.targetOffset,
+                                    targetI = v.targetI,
+                                    targetTp = v.targetTp,
+                                )
+                            },
                         )
                     )
                 }
@@ -408,7 +421,8 @@ class VideoRepository(private val client: BiliClient) {
         "fnval" to "4048",
         "fnver" to "0",
         "fourk" to "1",
-        "voice_balance" to "0",
+        // 请求顶层 data.volume 响度元数据（实测字段与 0.001 哨兵值见 notes/playurl-volume.md）。
+        "voice_balance" to "1",
         "gaia_source" to "pre-load",
         "isGaiaAvoided" to "true",
         "web_location" to "1315873",

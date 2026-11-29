@@ -621,7 +621,7 @@ fun PlayerShell(
     /** 音量加减一档:滚轮一格、方向键一下都是这一步,浮层用纵划那一个。 */
     val nudgeVolume: (Float) -> Unit = nudge@{ step ->
         val control = volume ?: return@nudge
-        val value = (control.current() + step).coerceIn(0f, 1f)
+        val value = (control.current() + step).coerceIn(0f, control.maxValue)
         control.set(value)
         adjustValue = value
         gesture = PlayerGesture.Adjust(VerticalAdjust.Volume, value)
@@ -1185,8 +1185,12 @@ fun PlayerShell(
 
                             is PlayerGesture.Adjust -> {
                                 // 向上是变大,所以减去 y 的位移(屏幕坐标向下为正)。
+                                val max = when (current.kind) {
+                                    VerticalAdjust.Brightness -> brightness?.maxValue ?: 1f
+                                    VerticalAdjust.Volume -> volume?.maxValue ?: 1f
+                                }
                                 val value = (current.startValue - accumulated.y / height)
-                                    .coerceIn(0f, 1f)
+                                    .coerceIn(0f, max)
                                 adjustValue = value
                                 when (current.kind) {
                                     VerticalAdjust.Brightness -> brightness?.set(value)
@@ -1327,6 +1331,7 @@ fun PlayerShell(
                     },
                     label = stringResource(Res.string.player_volume, percent),
                     value = adjustValue,
+                    maxValue = volume?.maxValue ?: 1f,
                 )
             }
 

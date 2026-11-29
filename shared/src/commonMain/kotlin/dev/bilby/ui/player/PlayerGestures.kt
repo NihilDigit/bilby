@@ -14,8 +14,9 @@ internal sealed interface PlayerGesture {
     data class Adjust(val kind: VerticalAdjust, val startValue: Float) : PlayerGesture
 }
 
-/** 纵划调的那个量,0..1。 */
+/** 纵划调的那个量,亮度为 0..1,音量支持 0..2(200%)。 */
 internal interface LevelControl {
+    val maxValue: Float get() = 1f
     fun current(): Float
     fun set(fraction: Float)
 }

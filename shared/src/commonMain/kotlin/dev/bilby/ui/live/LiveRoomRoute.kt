@@ -14,8 +14,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import dev.bilby.AppContainer
+import dev.bilby.data.AudioEnhancePrefs
 import dev.bilby.data.SidePanelId
 import dev.bilby.data.SideSheetPrefs
+import dev.bilby.data.StoredAudioEnhancePrefsEditor
 import dev.bilby.data.StoredDanmakuPrefsEditor
 import dev.bilby.player.PlaybackCommand
 import dev.bilby.player.PlayerHandle
@@ -60,13 +62,17 @@ fun LiveRoomRoute(
     val danmakuPrefs by container.settings.danmakuPrefs.collectAsStateWithLifecycle(
         initialValue = dev.bilby.data.DanmakuPrefs(),
     )
+    val audioEnhancePrefs by container.settings.audioEnhancePrefs.collectAsStateWithLifecycle(
+        initialValue = AudioEnhancePrefs(),
+    )
     val playerPrefs by container.settings.playerPrefs.collectAsStateWithLifecycle(
         initialValue = dev.bilby.data.PlayerPrefs(),
     )
     val panelPrefs by remember(container) { container.settings.sidePanel(SidePanelId.LiveChat) }
         .collectAsStateWithLifecycle(initialValue = SideSheetPrefs())
-    // 弹幕设置是全局的,不是这个房间的状态:在直播间改了,回到视频页也是改过的。
+    // 弹幕与音频增强设置是全局的,不是这个房间的状态:在直播间改了,回到视频页也是改过的。
     val danmakuEditor = remember { StoredDanmakuPrefsEditor(container.settings, container.persistScope) }
+    val audioEnhanceEditor = remember { StoredAudioEnhancePrefsEditor(container.settings, container.persistScope) }
 
     /**
      * 这个直播间只要声音。
@@ -130,6 +136,8 @@ fun LiveRoomRoute(
         attached = audioState.loadKey == liveMediaId(roomId),
         danmakuPrefs = danmakuPrefs,
         danmakuEditor = danmakuEditor,
+        audioEnhancePrefs = audioEnhancePrefs,
+        audioEnhanceEditor = audioEnhanceEditor,
         onQualityChange = vm::setQuality,
         onlyAudio = onlyAudio,
         onOnlyAudioChange = { onlyAudio = it },

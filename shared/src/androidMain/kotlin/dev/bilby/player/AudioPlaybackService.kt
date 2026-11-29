@@ -129,6 +129,7 @@ class AudioPlaybackService : MediaSessionService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private lateinit var player: ExoPlayer
+    private val audioEnhanceProcessor = AudioEnhanceProcessor()
     private lateinit var videoRepository: VideoRepository
 
     /** 只为了问"上次播到哪一 P" —— 那个字段只有 `x/player/wbi/v2` 有,而它归这个仓库。 */
@@ -340,7 +341,12 @@ class AudioPlaybackService : MediaSessionService() {
             networkResponsive = { probeApi(container.biliClient) },
         )
 
-        player = PlayerFactory.createPlayer(this, BilbyMediaSourceFactory(scope, ::resolveStream)).apply {
+        audioEnhanceProcessor.setVolumeBoost(_volumeBoost.value)
+        player = PlayerFactory.createPlayer(
+            this,
+            BilbyMediaSourceFactory(scope, ::resolveStream),
+            audioEnhanceProcessor,
+        ).apply {
             // 声明成音乐用途并交给播放器处理音频焦点:来电、别的 app 出声时自动暂停/避让。
             setAudioAttributes(
                 AudioAttributes.Builder()
@@ -374,6 +380,11 @@ class AudioPlaybackService : MediaSessionService() {
                 }
                 applyStopAtEndOfItem()
                 publishState()
+            }
+        }
+        scope.launch {
+            settings.audioEnhancePrefs.collect { prefs ->
+                audioEnhanceProcessor.setPreferences(prefs.normalization, prefs.denoise)
             }
         }
 
@@ -447,6 +458,7 @@ class AudioPlaybackService : MediaSessionService() {
         if (runningService === this) runningService = null
         // 服务都没了，“允许后台播”这个策略也跟着作废，否则下一次开普通视频会继承到上一次听视频的设置。
         backgroundPlaybackAllowed = false
+        _volumeBoost.value = 1f
         _state.value = AudioPlaybackUiState()
         _positionTicks.value = PositionTick()
         _sleepTimerState.value = SleepTimerState()
@@ -500,6 +512,7 @@ class AudioPlaybackService : MediaSessionService() {
 
         // 直播不是帧。盖在视频页上面时先把那一帧存下来,返回时它换回自己的队列。
         suspendLiveFrame()
+        audioEnhanceProcessor.setTrackVolume(null)
         setQueue(
             listOf(
                 liveMediaItem(
@@ -1733,6 +1746,7 @@ class AudioPlaybackService : MediaSessionService() {
         loadPartsOf(loaded)
         loadedLocalCopy = loaded.localCopy
         playInfo = loaded.playInfo
+        audioEnhanceProcessor.setTrackVolume(loaded.playInfo?.volume)
         currentQuality = loaded.quality
         resolvingMediaId = null
         setCloudResume(null)
@@ -2877,6 +2891,15 @@ class AudioPlaybackService : MediaSessionService() {
 
         private val _sleepTimerState = MutableStateFlow(SleepTimerState())
         val sleepTimerState: StateFlow<SleepTimerState> = _sleepTimerState.asStateFlow()
+
+        private val _volumeBoost = MutableStateFlow(1f)
+        val volumeBoost: StateFlow<Float> = _volumeBoost.asStateFlow()
+
+        fun setVolumeBoost(boost: Float) {
+            val clamped = boost.coerceIn(1f, MAX_VOLUME_SCALE)
+            _volumeBoost.value = clamped
+            runningService?.audioEnhanceProcessor?.setVolumeBoost(clamped)
+        }
 
         /**
          * 播放器的生命周期到此为止。

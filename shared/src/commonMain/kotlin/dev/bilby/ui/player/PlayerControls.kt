@@ -305,8 +305,13 @@ internal sealed interface PlayerHud {
         val cancelArmed: Boolean,
     ) : PlayerHud
 
-    /** 音量或亮度。[value] 在 0..1。 */
-    data class Level(val icon: ImageVector, val label: String, val value: Float) : PlayerHud
+    /** 音量或亮度。亮度 [maxValue] 为 1，音量支持至 2（200%）。 */
+    data class Level(
+        val icon: ImageVector,
+        val label: String,
+        val value: Float,
+        val maxValue: Float = 1f,
+    ) : PlayerHud
 }
 
 /**
@@ -413,7 +418,9 @@ internal fun PlayerLevelEdgeBar(
     large: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val clamped = hud.value.coerceIn(0f, 1f)
+    val maxVal = hud.maxValue.coerceAtLeast(1f)
+    val clamped = hud.value.coerceIn(0f, maxVal)
+    val fillFraction = (clamped / maxVal).coerceIn(0f, 1f)
     val trackHeight = if (large) LevelEdgeTrackHeightLarge else LevelEdgeTrackHeightCompact
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -444,7 +451,7 @@ internal fun PlayerLevelEdgeBar(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight(clamped)
+                    .fillMaxHeight(fillFraction)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primary),
             )
@@ -856,7 +863,7 @@ internal fun PlayerVolumeControl(
                         if (dy != 0f) {
                             val base = if (playback.softwareMuted.value) 0f else playback.softwareVolume.value
                             val delta = if (dy < 0f) VolumeWheelStep else -VolumeWheelStep
-                            playback.setSoftwareVolume((base + delta).coerceIn(0f, 1f))
+                            playback.setSoftwareVolume((base + delta).coerceIn(0f, dev.bilby.player.MAX_VOLUME_SCALE))
                             change.consume()
                         }
                     }
@@ -909,10 +916,16 @@ internal fun PlayerVolumeControl(
                                 val span = size.width.toFloat().coerceAtLeast(1f)
                                 dragging = true
                                 try {
-                                    playback.setSoftwareVolume((down.position.x / span).coerceIn(0f, 1f))
+                                    playback.setSoftwareVolume(
+                                        (down.position.x / span * dev.bilby.player.MAX_VOLUME_SCALE)
+                                            .coerceIn(0f, dev.bilby.player.MAX_VOLUME_SCALE),
+                                    )
                                     down.consume()
                                     drag(down.id) { change ->
-                                        playback.setSoftwareVolume((change.position.x / span).coerceIn(0f, 1f))
+                                        playback.setSoftwareVolume(
+                                            (change.position.x / span * dev.bilby.player.MAX_VOLUME_SCALE)
+                                                .coerceIn(0f, dev.bilby.player.MAX_VOLUME_SCALE),
+                                        )
                                         change.consume()
                                     }
                                 } finally {
@@ -926,7 +939,8 @@ internal fun PlayerVolumeControl(
                         val radius = thumbRadiusDp.toPx()
                         val startX = radius
                         val endX = (size.width - radius).coerceAtLeast(startX)
-                        val thumbX = startX + (endX - startX) * effective.coerceIn(0f, 1f)
+                        val fraction = (effective / dev.bilby.player.MAX_VOLUME_SCALE).coerceIn(0f, 1f)
+                        val thumbX = startX + (endX - startX) * fraction
                         val stroke = trackStrokeDp.toPx()
                         drawLine(
                             color = inactiveTrackColor,
@@ -950,6 +964,16 @@ internal fun PlayerVolumeControl(
                             center = Offset(thumbX, cy),
                         )
                     }
+                }
+                if (!compact) {
+                    Text(
+                        text = "${(effective * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.labelSmall.tabular,
+                        color = contentColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(end = Spacing.Cozy),
+                    )
                 }
             }
         }

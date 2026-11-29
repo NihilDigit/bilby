@@ -245,6 +245,8 @@ fun VideoScreen(
     onSelectSubtitle: (String) -> Unit = {},
     subtitlePrefs: dev.bilby.data.SubtitlePrefs = dev.bilby.data.SubtitlePrefs(),
     subtitleEditor: dev.bilby.data.SubtitlePrefsEditor? = null,
+    audioEnhancePrefs: dev.bilby.data.AudioEnhancePrefs = dev.bilby.data.AudioEnhancePrefs(),
+    audioEnhanceEditor: dev.bilby.data.AudioEnhancePrefsEditor? = null,
     /** 弹幕总开关,默认关。只在看视频时有意义——听视频没有画面挂弹幕层。 */
     danmakuPrefs: DanmakuPrefs = DanmakuPrefs(),
     danmakuEditor: DanmakuPrefsEditor? = null,
@@ -1025,6 +1027,8 @@ fun VideoScreen(
                     subtitleCues = subtitleCues,
                     subtitlePrefs = subtitlePrefs,
                     subtitleEditor = subtitleEditor,
+                    audioEnhancePrefs = audioEnhancePrefs,
+                    audioEnhanceEditor = audioEnhanceEditor,
                     danmakuPrefs = danmakuPrefs,
                     danmakuEditor = danmakuEditor,
                     sleepTimer = sleepTimerState,

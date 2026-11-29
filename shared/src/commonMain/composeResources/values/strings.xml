@@ -388,6 +388,12 @@
     <string name="player_settings">播放设置</string>
     <string name="player_quality">清晰度</string>
     <string name="player_audio_quality">音质</string>
+    <string name="player_audio_normalization">响度均衡</string>
+    <string name="player_audio_normalization_off">关闭</string>
+    <string name="player_audio_normalization_standard">标准</string>
+    <string name="player_audio_normalization_dynamic">动态稳定</string>
+    <string name="player_audio_denoise">人声降噪</string>
+    <string name="player_audio_denoise_subtitle">减轻底噪与电流声，听音乐建议关闭</string>
     <string name="player_danmaku_settings">弹幕设置</string>
     <string name="player_progress">播放进度</string>
     <string name="player_subtitle">字幕</string>

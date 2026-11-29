@@ -327,6 +327,12 @@
     <string name="player_settings">Playback settings</string>
     <string name="player_quality">Quality</string>
     <string name="player_audio_quality">Audio</string>
+    <string name="player_audio_normalization">Loudness normalization</string>
+    <string name="player_audio_normalization_off">Off</string>
+    <string name="player_audio_normalization_standard">Standard</string>
+    <string name="player_audio_normalization_dynamic">Dynamic</string>
+    <string name="player_audio_denoise">Vocal noise reduction</string>
+    <string name="player_audio_denoise_subtitle">Reduces background hiss and hum; disable for music</string>
     <string name="player_danmaku_settings">Danmaku settings</string>
     <string name="player_progress">Playback progress</string>
     <string name="player_subtitle">Subtitles</string>

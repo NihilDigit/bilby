@@ -24,6 +24,9 @@ import dev.bilby.data.DanmakuPrefs
 import dev.bilby.data.DanmakuPrefsEditor
 import dev.bilby.data.SettingsStore
 import dev.bilby.data.StoredDanmakuPrefsEditor
+import dev.bilby.data.AudioEnhancePrefs
+import dev.bilby.data.AudioEnhancePrefsEditor
+import dev.bilby.data.StoredAudioEnhancePrefsEditor
 import dev.bilby.data.StoredSubtitlePrefsEditor
 import dev.bilby.data.SubtitlePrefs
 import dev.bilby.data.SubtitlePrefsEditor
@@ -716,6 +719,12 @@ class VideoViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SubtitlePrefs())
 
     val subtitleEditor: SubtitlePrefsEditor = StoredSubtitlePrefsEditor(settings, persistScope)
+
+    /** 响度均衡与人声降噪偏好，实时生效并跨会话落盘。 */
+    val audioEnhancePrefs: StateFlow<AudioEnhancePrefs> = settings.audioEnhancePrefs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AudioEnhancePrefs())
+
+    val audioEnhanceEditor: AudioEnhancePrefsEditor = StoredAudioEnhancePrefsEditor(settings, persistScope)
 
     /**
      * 弹幕池随 cid 变,原因和字幕轨、SponsorBlock 片段一样:播放器全 app 共用,队列走到

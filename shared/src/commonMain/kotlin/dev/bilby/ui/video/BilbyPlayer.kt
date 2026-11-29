@@ -108,6 +108,8 @@ import dev.bilby.ui.theme.FixedColors
 import dev.bilby.ui.theme.Spacing
 import dev.bilby.ui.theme.tabular
 import dev.bilby.danmaku.DanmakuVote
+import dev.bilby.data.AudioEnhancePrefs
+import dev.bilby.data.AudioEnhancePrefsEditor
 import dev.bilby.data.DanmakuPrefs
 import dev.bilby.data.DanmakuPrefsEditor
 import dev.bilby.data.PlayerControlId
@@ -187,6 +189,8 @@ fun BilbyPlayer(
     subtitleCues: List<SubtitleCue> = emptyList(),
     subtitlePrefs: SubtitlePrefs = SubtitlePrefs(),
     subtitleEditor: SubtitlePrefsEditor? = null,
+    audioEnhancePrefs: AudioEnhancePrefs = AudioEnhancePrefs(),
+    audioEnhanceEditor: AudioEnhancePrefsEditor? = null,
     /**
      * 弹幕设置整体传入,不拆成一条一条的平行参数——理由见 [dev.bilby.ui.video.VideoViewModel]
      * 的 `danmakuPrefs`。其中 `enabled` 是总开关,关闭时 [DanmakuHost] 整个不进组合,帧循环
@@ -588,6 +592,8 @@ fun BilbyPlayer(
                     audioOptions = audioOptions,
                     currentAudio = currentAudio,
                     onAudioChange = onAudioChange,
+                    audioEnhancePrefs = audioEnhancePrefs,
+                    audioEnhanceEditor = audioEnhanceEditor,
                     danmakuPrefs = danmakuPrefs,
                     danmakuEditor = danmakuEditor,
                     sleepTimer = sleepTimer,

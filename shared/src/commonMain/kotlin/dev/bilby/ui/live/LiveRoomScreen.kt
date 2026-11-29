@@ -247,6 +247,8 @@ fun LiveRoomScreen(
     attached: Boolean,
     danmakuPrefs: DanmakuPrefs,
     danmakuEditor: DanmakuPrefsEditor,
+    audioEnhancePrefs: dev.bilby.data.AudioEnhancePrefs = dev.bilby.data.AudioEnhancePrefs(),
+    audioEnhanceEditor: dev.bilby.data.AudioEnhancePrefsEditor? = null,
     onQualityChange: (Int) -> Unit,
     /**
      * 这个直播间只要声音。**页内的临时状态**:关掉直播间就没了,不跨房间,也不写进设置。
@@ -523,6 +525,8 @@ fun LiveRoomScreen(
                                 },
                                 danmakuPrefs = danmakuPrefs,
                                 danmakuEditor = danmakuEditor,
+                                audioEnhancePrefs = audioEnhancePrefs,
+                                audioEnhanceEditor = audioEnhanceEditor,
                                 only = settingsOnly,
                             )
                         }
