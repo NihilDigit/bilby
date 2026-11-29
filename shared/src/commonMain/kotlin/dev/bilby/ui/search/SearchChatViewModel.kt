@@ -140,7 +140,7 @@ class SearchChatViewModel(
      * 普通搜索整套状态机在 [NormalSearchController] 里(标签结果页共用同一套)。它是
      * `normal` 那一格的唯一写入方,这边只镜像进 [SearchChatUiState] —— UI 仍然只看一份状态。
      */
-    private val normal = NormalSearchController(viewModelScope, searchRepository)
+    private val normal = NormalSearchController(viewModelScope, searchRepository, settings.contentFilterPrefs)
 
     init {
         viewModelScope.launch {

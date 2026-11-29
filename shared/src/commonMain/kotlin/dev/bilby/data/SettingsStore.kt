@@ -496,66 +496,69 @@ class SettingsStore(private val store: DataStore<Preferences>) {
         store.edit { p -> p.remove(KEY_EXCLUDED_FEED_MIDS) }
     }
 
-    /** 本地内容屏蔽规则（UP 主与标题/UP 名关键词），用于动态与搜索实时过滤。 */
-    val contentBlockRules: Flow<List<ContentBlockRule>> = store.data.map { p ->
-        decodeContentBlockRules(p[KEY_CONTENT_BLOCK_RULES])
+    /**
+     * 搜索与关键词本地过滤偏好，与 [excludedFeedMids] 严格正交。
+     * 见 [ContentFilterPrefs]。
+     */
+    val contentFilterPrefs: Flow<ContentFilterPrefs> = store.data.map { p ->
+        decodeContentFilterPrefs(p[KEY_CONTENT_FILTER_JSON])
     }
 
-    val contentBlockMatcher: Flow<ContentBlockMatcher> = contentBlockRules.map(ContentBlockMatcher::fromRules)
-
-    suspend fun addBlockedUp(mid: Long, name: String) {
-        if (mid <= 0L) return
-        val value = mid.toString()
-        val label = name.ifBlank { "UID $mid" }
+    suspend fun addBlockedSearchUp(mid: Long, name: String) {
+        if (mid == 0L) return
+        val label = name.trim().ifBlank { mid.toString() }
         store.edit { p ->
-            val current = decodeContentBlockRules(p[KEY_CONTENT_BLOCK_RULES])
-                .filterNot { it.kind == ContentBlockRule.Kind.Up && it.value == value }
-            val updated = listOf(ContentBlockRule(ContentBlockRule.Kind.Up, value, label)) + current
-            p[KEY_CONTENT_BLOCK_RULES] = encodeContentBlockRules(updated)
+            val current = decodeContentFilterPrefs(p[KEY_CONTENT_FILTER_JSON])
+            val nextUps = listOf(BlockedSearchUp(mid = mid, name = label)) +
+                current.blockedSearchUps.filterNot { it.mid == mid }
+            writeContentFilterPrefs(p, current.copy(blockedSearchUps = nextUps))
         }
     }
 
-    suspend fun removeBlockedUp(mid: Long) {
-        removeContentBlockRule(ContentBlockRule.Kind.Up, mid.toString())
+    suspend fun removeBlockedSearchUp(mid: Long) {
+        store.edit { p ->
+            val current = decodeContentFilterPrefs(p[KEY_CONTENT_FILTER_JSON])
+            val nextUps = current.blockedSearchUps.filterNot { it.mid == mid }
+            writeContentFilterPrefs(p, current.copy(blockedSearchUps = nextUps))
+        }
     }
 
-    suspend fun addBlockedKeyword(keyword: String): Boolean {
+    suspend fun addBlockedKeyword(keyword: String) {
         val trimmed = keyword.trim()
-        if (trimmed.isEmpty()) return false
-        val normalized = trimmed.lowercase()
+        if (trimmed.isEmpty()) return
         store.edit { p ->
-            val current = decodeContentBlockRules(p[KEY_CONTENT_BLOCK_RULES])
-                .filterNot { it.kind == ContentBlockRule.Kind.Keyword && it.value == normalized }
-            val updated = listOf(ContentBlockRule(ContentBlockRule.Kind.Keyword, normalized, trimmed)) + current
-            p[KEY_CONTENT_BLOCK_RULES] = encodeContentBlockRules(updated)
-        }
-        return true
-    }
-
-    suspend fun removeContentBlockRule(kind: ContentBlockRule.Kind, value: String) {
-        store.edit { p ->
-            val updated = decodeContentBlockRules(p[KEY_CONTENT_BLOCK_RULES])
-                .filterNot { it.kind == kind && it.value == value }
-            if (updated.isEmpty()) p.remove(KEY_CONTENT_BLOCK_RULES)
-            else p[KEY_CONTENT_BLOCK_RULES] = encodeContentBlockRules(updated)
+            val current = decodeContentFilterPrefs(p[KEY_CONTENT_FILTER_JSON])
+            val nextKeywords = listOf(trimmed) +
+                current.keywords.filterNot { it.equals(trimmed, ignoreCase = true) }
+            writeContentFilterPrefs(p, current.copy(keywords = nextKeywords))
         }
     }
 
-    suspend fun clearContentBlockRules() {
-        store.edit { p -> p.remove(KEY_CONTENT_BLOCK_RULES) }
+    suspend fun removeBlockedKeyword(keyword: String) {
+        val trimmed = keyword.trim()
+        if (trimmed.isEmpty()) return
+        store.edit { p ->
+            val current = decodeContentFilterPrefs(p[KEY_CONTENT_FILTER_JSON])
+            val nextKeywords = current.keywords.filterNot { it.equals(trimmed, ignoreCase = true) }
+            writeContentFilterPrefs(p, current.copy(keywords = nextKeywords))
+        }
     }
 
-    private fun decodeContentBlockRules(raw: String?): List<ContentBlockRule> {
-        if (raw.isNullOrBlank()) return emptyList()
-        return runCatching {
-            ContentBlockRulesJson.decodeFromString(ListSerializer(ContentBlockRule.serializer()), raw)
-        }.onFailure { cause ->
-            BiliLog.w("解析本地屏蔽规则失败: ${cause.message}", cause)
-        }.getOrDefault(emptyList())
+    suspend fun clearContentFilters() {
+        store.edit { p -> p.remove(KEY_CONTENT_FILTER_JSON) }
     }
 
-    private fun encodeContentBlockRules(rules: List<ContentBlockRule>): String =
-        ContentBlockRulesJson.encodeToString(ListSerializer(ContentBlockRule.serializer()), rules)
+    private fun writeContentFilterPrefs(
+        prefs: androidx.datastore.preferences.core.MutablePreferences,
+        value: ContentFilterPrefs,
+    ) {
+        val sanitized = value.sanitized()
+        if (sanitized.isEmpty) {
+            prefs.remove(KEY_CONTENT_FILTER_JSON)
+        } else {
+            prefs[KEY_CONTENT_FILTER_JSON] = encodeContentFilterPrefs(sanitized)
+        }
+    }
 
     /**
      * 普通搜索的历史,最近的在前。
@@ -883,7 +886,7 @@ class SettingsStore(private val store: DataStore<Preferences>) {
         private val KEY_DANMAKU_IN_PIP = booleanPreferencesKey("danmaku_in_pip")
         private val KEY_DANMAKU_FONT_SCALE = floatPreferencesKey("danmaku_font_scale")
         private val KEY_EXCLUDED_FEED_MIDS = stringSetPreferencesKey("excluded_feed_mids")
-        private val KEY_CONTENT_BLOCK_RULES = stringPreferencesKey("content_block_rules")
+        private val KEY_CONTENT_FILTER_JSON = stringPreferencesKey("content_filter_json")
 
         private val KEY_DANMAKUS_ARCHIVE = booleanPreferencesKey("danmakus_archive_enabled")
 
@@ -1227,10 +1230,22 @@ private data class ScheduleRuleDto(
 )
 
 private val NightUpsJson = Json { ignoreUnknownKeys = true }
-private val ContentBlockRulesJson = Json { ignoreUnknownKeys = true }
 private val NightUpsSerializer = ListSerializer(WhitelistedUpDto.serializer())
 private val ScheduleRulesJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 private val ScheduleRulesSerializer = ListSerializer(ScheduleRuleDto.serializer())
+private val ContentFilterJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+private fun encodeContentFilterPrefs(prefs: ContentFilterPrefs): String =
+    ContentFilterJson.encodeToString(ContentFilterPrefs.serializer(), prefs.sanitized())
+
+private fun decodeContentFilterPrefs(raw: String?): ContentFilterPrefs {
+    if (raw.isNullOrBlank()) return ContentFilterPrefs()
+    return runCatching {
+        ContentFilterJson.decodeFromString(ContentFilterPrefs.serializer(), raw).sanitized()
+    }.onFailure {
+        BiliLog.w("内容屏蔽规则解析失败: ${it.message}")
+    }.getOrDefault(ContentFilterPrefs())
+}
 
 private fun decodeNightUps(raw: String?): List<WhitelistedUp> {
     if (raw.isNullOrBlank()) return emptyList()

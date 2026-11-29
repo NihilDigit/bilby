@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PersonOff
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -78,7 +79,6 @@ import dev.bilby.ui.BilbyWindowSize
 import dev.bilby.ui.components.Avatar
 import dev.bilby.ui.components.ContextMenuBox
 import dev.bilby.ui.components.CoverAspectRatio
-import dev.bilby.ui.components.LocalContentBlockMatcher
 import dev.bilby.ui.components.LocalPointerSource
 import dev.bilby.ui.components.PagedColumn
 import dev.bilby.ui.components.PagedLayout
@@ -98,6 +98,7 @@ import dev.bilby.ui.components.selectedSemantics
 import dev.bilby.ui.components.skeleton
 import dev.bilby.ui.components.touchOnlyPaging
 import dev.bilby.ui.components.verticalWheelScrollsRow
+import dev.bilby.ui.components.videoCommonMenuItemCount
 import dev.bilby.ui.isAtLeast
 import dev.bilby.ui.navigationBarsBottom
 import dev.bilby.ui.rememberBilbyWindowSize
@@ -129,6 +130,8 @@ class SearchResultActions(
     val onArticleClick: (id: Long) -> Unit,
     val onLoadMore: () -> Unit,
     val onRetry: () -> Unit,
+    /** 仅在搜索结果页生效：屏蔽洗稿/营销号 UP 主，不触碰订阅流的「不看动态」名单。 */
+    val onBlockUpInSearch: ((mid: Long, name: String) -> Unit)? = null,
 )
 
 /** 视频的六档,顺序照 B 站搜索页本身(notes 2.4 的 ArchiveFilterType)。 */
@@ -476,33 +479,21 @@ private fun ResultPage(
                     bottomPadding = bottomPadding,
                 )
 
-                SearchTab.User -> {
-                    val blockMatcher = LocalContentBlockMatcher.current
-                    val visibleUsers = remember(state.users.items, blockMatcher) {
-                        if (blockMatcher.isEmpty) {
-                            state.users.items
-                        } else {
-                            state.users.items.filterNot { user ->
-                                blockMatcher.matchesUser(mid = user.mid, name = user.name)
-                            }
-                        }
-                    }
-                    PagedColumn(
-                        layout = layout,
-                        items = visibleUsers,
-                        key = { it.mid },
-                        skeletonRow = { PersonRowSkeleton() },
-                        loading = state.users.loading && state.users.items.isEmpty(),
-                        appending = state.users.appending,
-                        hasMore = state.users.hasMore,
-                        error = state.users.error.takeIf { state.users.items.isEmpty() },
-                        emptyText = stringResource(Res.string.search_no_results),
-                        onLoadMore = actions.onLoadMore,
-                        onRetry = actions.onRetry,
-                        contentPadding = listPadding,
-                    ) { user ->
-                        UserResultRow(user, onClick = { actions.onUserClick(user.mid) })
-                    }
+                SearchTab.User -> PagedColumn(
+                    layout = layout,
+                    items = state.users.items,
+                    key = { it.mid },
+                    skeletonRow = { PersonRowSkeleton() },
+                    loading = state.users.loading && state.users.items.isEmpty(),
+                    appending = state.users.appending,
+                    hasMore = state.users.hasMore,
+                    error = state.users.error.takeIf { state.users.items.isEmpty() },
+                    emptyText = stringResource(Res.string.search_no_results),
+                    onLoadMore = actions.onLoadMore,
+                    onRetry = actions.onRetry,
+                    contentPadding = listPadding,
+                ) { user ->
+                    UserResultRow(user, onClick = { actions.onUserClick(user.mid) })
                 }
 
                 SearchTab.Article -> PagedColumn(
@@ -521,6 +512,7 @@ private fun ResultPage(
                     ArticleResultRow(
                         article = article,
                         onClick = { actions.onArticleClick(article.id) },
+                        onBlockUpInSearch = actions.onBlockUpInSearch,
                     )
                 }
             }
@@ -544,20 +536,6 @@ private fun VideoResults(
     bottomPadding: Dp,
 ) {
     val videos = state.videos
-    val blockMatcher = LocalContentBlockMatcher.current
-    val visibleVideos = remember(videos.items, blockMatcher) {
-        if (blockMatcher.isEmpty) {
-            videos.items
-        } else {
-            videos.items.filterNot { video ->
-                blockMatcher.matchesVideo(
-                    upMid = video.upMid,
-                    upName = video.upName,
-                    title = video.title,
-                )
-            }
-        }
-    }
     val wideWindow = rememberBilbyWindowSize().isAtLeast(BilbyWindowSize.Expanded)
     val density = LocalDensity.current
     var containerWidth by remember { mutableStateOf(0.dp) }
@@ -593,7 +571,7 @@ private fun VideoResults(
     ) {
         PagedColumn(
             layout = effectiveLayout,
-            items = visibleVideos,
+            items = videos.items,
             key = { it.bvid },
             loading = videos.loading && videos.items.isEmpty(),
             appending = videos.appending,
@@ -629,7 +607,15 @@ private fun VideoResults(
             val rowUi = remember(video, dateText, playText, danmakuText) {
                 video.toRowUi(dateText = dateText, playText = playText, danmakuText = danmakuText)
             }
+            val blockUp = actions.onBlockUpInSearch?.takeIf { video.upMid != 0L }
             val menu: @Composable ColumnScope.(close: () -> Unit) -> Unit = { close ->
+                val baseCount = videoCommonMenuItemCount(
+                    bvid = video.bvid,
+                    upMid = video.upMid,
+                    onOpenUpSpace = actions.onUserClick,
+                    title = video.title,
+                )
+                val totalCount = baseCount + if (blockUp != null) 1 else 0
                 VideoCommonMenuItems(
                     bvid = video.bvid,
                     title = video.title,
@@ -639,7 +625,19 @@ private fun VideoResults(
                     coverUrl = video.coverUrl,
                     upName = video.upName,
                     durationSeconds = parseDurationSeconds(video.durationText),
+                    totalCount = totalCount,
                 )
+                if (blockUp != null) {
+                    DropdownMenuItem(
+                        onClick = {
+                            close()
+                            blockUp(video.upMid, video.upName)
+                        },
+                        text = { Text(stringResource(Res.string.menu_block_up_in_search)) },
+                        leadingIcon = { Icon(Icons.Outlined.PersonOff, contentDescription = null) },
+                        shape = menuItemShape(baseCount, totalCount),
+                    )
+                }
             }
             ContextMenuBox(
                 onClick = null,
@@ -716,10 +714,14 @@ private fun VideoGridCardSkeleton(modifier: Modifier = Modifier) {
 private fun ArticleResultRow(
     article: SearchArticle,
     onClick: () -> Unit,
+    onBlockUpInSearch: ((mid: Long, name: String) -> Unit)? = null,
 ) {
     val copy = rememberCopyAction()
     val copyTitleLabel = stringResource(Res.string.action_copy_title)
     val copyArticleIdLabel = stringResource(Res.string.action_copy_article_id)
+    val blockUpLabel = stringResource(Res.string.menu_block_up_in_search)
+    val blockUp = onBlockUpInSearch?.takeIf { article.authorMid != 0L }
+    val totalCount = if (blockUp != null) 3 else 2
 
     ContextMenuBox(
         onClick = null,
@@ -732,7 +734,7 @@ private fun ArticleResultRow(
                 },
                 text = { Text(copyTitleLabel) },
                 leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
-                shape = menuItemShape(0, 2),
+                shape = menuItemShape(0, totalCount),
             )
             DropdownMenuItem(
                 onClick = {
@@ -741,8 +743,19 @@ private fun ArticleResultRow(
                 },
                 text = { Text(copyArticleIdLabel) },
                 leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
-                shape = menuItemShape(1, 2),
+                shape = menuItemShape(1, totalCount),
             )
+            if (blockUp != null) {
+                DropdownMenuItem(
+                    onClick = {
+                        close()
+                        blockUp(article.authorMid, "UID ${article.authorMid}")
+                    },
+                    text = { Text(blockUpLabel) },
+                    leadingIcon = { Icon(Icons.Outlined.PersonOff, contentDescription = null) },
+                    shape = menuItemShape(2, totalCount),
+                )
+            }
         },
     ) { openMenu ->
         val articleBadge = stringResource(Res.string.feed_article_badge)

@@ -19,6 +19,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.automirrored.outlined.AltRoute
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.DownloadForOffline
 import androidx.compose.material.icons.outlined.FastForward
+import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Gesture
@@ -117,7 +120,6 @@ import dev.bilby.resources.*
 import dev.bilby.ui.navigationBarsBottom
 import dev.bilby.ui.padScaffoldExceptBottom
 import dev.bilby.data.CodecPreference
-import dev.bilby.data.ContentBlockRule
 import dev.bilby.data.DEFAULT_NIGHT_END_MINUTE
 import dev.bilby.data.DEFAULT_NIGHT_START_MINUTE
 import dev.bilby.data.LlmConfig
@@ -173,6 +175,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import org.jetbrains.compose.resources.StringResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -229,8 +232,9 @@ enum class SettingsSection {
 
     /** 排除的 UP 主名单。从隐私页再降一层,理由见 [ExcludedFeedPage]。 */
     ExcludedFeed,
-    /** 本地内容屏蔽规则（UP 主与关键词）。从隐私页再降一层。 */
-    BlockRules,
+
+    /** 搜索屏蔽的 UP 主与关键词过滤。从隐私页再降一层,与 [ExcludedFeed] 正交。 */
+    ContentFilter,
     Agent,
     Privacy,
     NightMode,
@@ -1198,7 +1202,7 @@ fun PrivacySettingsPage(
     onRetryHistoryPause: () -> Unit,
     onOpenBlacklist: () -> Unit,
     onOpenExcludedFeed: () -> Unit,
-    onOpenBlockRules: () -> Unit,
+    onOpenContentFilter: () -> Unit,
     onDanmakusArchiveChange: (Boolean) -> Unit,
     onBack: (() -> Unit)?,
 ) {
@@ -1259,19 +1263,6 @@ fun PrivacySettingsPage(
                     onCheckedChange = onDanmakusArchiveChange,
                 )
             }
-            row { position ->
-                SettingRow(
-                    position = position,
-                    icon = Icons.Outlined.Block,
-                    title = stringResource(Res.string.settings_block_rules),
-                    subtitle = stringResource(Res.string.settings_block_rules_subtitle),
-                    value = state.contentBlockRules.size.takeIf { it > 0 }?.let {
-                        stringResource(Res.string.settings_block_rules_count, it)
-                    },
-                    target = RowTarget.Page,
-                    onClick = onOpenBlockRules,
-                )
-            }
             // 一个都没排除过的人不需要看见这个概念。
             if (state.excludedFeedUps.isNotEmpty()) {
                 row { position ->
@@ -1279,11 +1270,27 @@ fun PrivacySettingsPage(
                         position = position,
                         icon = Icons.Outlined.PersonOff,
                         title = stringResource(Res.string.settings_feed_excluded),
+                        subtitle = stringResource(Res.string.settings_feed_excluded_subtitle),
                         value = stringResource(Res.string.settings_feed_excluded_count, state.excludedFeedUps.size),
+                        valueAtEnd = true,
                         target = RowTarget.Page,
                         onClick = onOpenExcludedFeed,
                     )
                 }
+            }
+            row { position ->
+                SettingRow(
+                    position = position,
+                    icon = Icons.Outlined.FilterList,
+                    title = stringResource(Res.string.settings_content_filter),
+                    subtitle = stringResource(Res.string.settings_content_filter_subtitle),
+                    value = state.contentFilter.totalRuleCount.takeIf { it > 0 }?.let {
+                        stringResource(Res.string.settings_content_filter_count, it)
+                    },
+                    valueAtEnd = true,
+                    target = RowTarget.Page,
+                    onClick = onOpenContentFilter,
+                )
             }
         }
     }
@@ -1363,107 +1370,188 @@ fun ExcludedFeedPage(
 }
 
 /**
- * 本地内容屏蔽规则：按 UP 主或关键词（匹配标题与 UP 名）在关注动态与搜索结果中实时过滤。
+ * 搜索与关键词屏蔽管理页，与 [ExcludedFeedPage] 正交：
+ * - 关键词作用于搜索结果与主页订阅动态流（含转发原帖）；
+ * - 搜索屏蔽 UP 主仅作用于搜索结果中的视频与专栏。
  */
 @Composable
-fun BlockRulesPage(
+fun ContentFilterSettingsPage(
     state: SettingsUiState,
     onAddKeyword: (String) -> Unit,
-    onRemoveRule: (ContentBlockRule.Kind, String) -> Unit,
+    onRemoveKeyword: (String) -> Unit,
+    onRemoveSearchUp: (Long) -> Unit,
     onClearAll: () -> Unit,
     onBack: (() -> Unit)?,
 ) {
     var keywordInput by rememberSaveable { mutableStateOf("") }
     var confirmingClearAll by rememberSaveable { mutableStateOf(false) }
-    val upPrefix = stringResource(Res.string.settings_block_rule_up_prefix)
-    SettingsSubPage(stringResource(Res.string.settings_block_rules), onBack, state.loaded) {
-        androidx.compose.foundation.layout.Row(
-            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Spacing.Tight),
-            modifier = Modifier.padding(horizontal = Spacing.Comfortable, vertical = Spacing.Tight),
-        ) {
-            OutlinedTextField(
-                value = keywordInput,
-                onValueChange = { keywordInput = it },
-                singleLine = true,
-                placeholder = { Text(stringResource(Res.string.settings_block_keyword_hint)) },
-                modifier = Modifier.weight(1f),
-            )
-            Button(
-                enabled = keywordInput.isNotBlank(),
-                onClick = {
-                    val kw = keywordInput.trim()
-                    if (kw.isNotEmpty()) {
-                        onAddKeyword(kw)
-                        keywordInput = ""
-                    }
-                },
-            ) {
-                Text(stringResource(Res.string.settings_block_keyword_add))
-            }
+    val filter = state.contentFilter
+
+    val submitKeyword = {
+        val trimmed = keywordInput.trim()
+        if (trimmed.isNotEmpty()) {
+            onAddKeyword(trimmed)
+            keywordInput = ""
         }
-        if (state.contentBlockRules.isEmpty()) {
-            Text(
-                text = stringResource(Res.string.settings_block_rules_empty),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = Spacing.Comfortable, vertical = Spacing.Cozy),
-            )
-        } else {
-            SettingsGroup {
-                state.contentBlockRules.forEach { rule ->
-                    val title = if (rule.kind == ContentBlockRule.Kind.Up) {
-                        "$upPrefix  ${rule.label}"
-                    } else {
-                        rule.label
+    }
+
+    SettingsSubPage(stringResource(Res.string.settings_content_filter), onBack, state.loaded) {
+        SettingsGroup(title = stringResource(Res.string.settings_content_filter_keyword_section)) {
+            row { position ->
+                Surface(
+                    shape = segmentedRowShape(position),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(ListItemDefaults.ContentPadding),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.Tight),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = keywordInput,
+                            onValueChange = { keywordInput = it },
+                            singleLine = true,
+                            placeholder = {
+                                Text(
+                                    text = stringResource(Res.string.settings_content_filter_keyword_hint),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { submitKeyword() }),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = submitKeyword,
+                            enabled = keywordInput.isNotBlank(),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(stringResource(Res.string.settings_content_filter_keyword_add))
+                        }
                     }
-                    val icon = if (rule.kind == ContentBlockRule.Kind.Up) {
-                        Icons.Outlined.Person
-                    } else {
-                        Icons.Outlined.Search
+                }
+            }
+            if (filter.keywords.isEmpty()) {
+                row { position ->
+                    Surface(
+                        shape = segmentedRowShape(position),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .padding(ListItemDefaults.ContentPadding),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Text(
+                                text = stringResource(Res.string.settings_content_filter_keyword_empty),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
+                }
+            } else {
+                filter.keywords.forEach { keyword ->
                     row { position ->
                         StaticSettingRow(
                             position = position,
-                            icon = icon,
-                            title = title,
+                            icon = Icons.Outlined.Search,
+                            title = keyword,
                             trailing = {
-                                TextButton(onClick = { onRemoveRule(rule.kind, rule.value) }) {
-                                    Text(stringResource(Res.string.settings_block_rule_remove))
+                                TextButton(
+                                    onClick = { onRemoveKeyword(keyword) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text(stringResource(Res.string.settings_content_filter_remove))
                                 }
                             },
                         )
                     }
                 }
-                if (state.contentBlockRules.size > 1) {
+            }
+        }
+
+        SettingsGroup(title = stringResource(Res.string.settings_content_filter_search_ups_section)) {
+            if (filter.blockedSearchUps.isEmpty()) {
+                row { position ->
+                    Surface(
+                        shape = segmentedRowShape(position),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .padding(ListItemDefaults.ContentPadding),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Text(
+                                text = stringResource(Res.string.settings_content_filter_search_ups_empty),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            } else {
+                filter.blockedSearchUps.forEach { up ->
                     row { position ->
-                        SettingRow(
+                        val uidLabel = "UID ${up.mid}"
+                        val subtitle = if (up.name != up.mid.toString() && up.name != uidLabel) uidLabel else null
+                        StaticSettingRow(
                             position = position,
-                            icon = Icons.Outlined.Restore,
-                            title = stringResource(Res.string.settings_block_rules_clear),
-                            onClick = { confirmingClearAll = true },
+                            icon = Icons.Outlined.PersonOff,
+                            title = up.name,
+                            subtitle = subtitle,
+                            trailing = {
+                                TextButton(
+                                    onClick = { onRemoveSearchUp(up.mid) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text(stringResource(Res.string.settings_content_filter_remove))
+                                }
+                            },
                         )
                     }
                 }
             }
         }
+
+        if (!filter.isEmpty) {
+            SettingsGroup {
+                row { position ->
+                    SettingRow(
+                        position = position,
+                        icon = Icons.Outlined.Restore,
+                        title = stringResource(Res.string.settings_content_filter_clear),
+                        onClick = { confirmingClearAll = true },
+                    )
+                }
+            }
+        }
     }
+
     if (confirmingClearAll) {
         AlertDialog(
             onDismissRequest = { confirmingClearAll = false },
-            title = { Text(stringResource(Res.string.settings_block_rules_clear)) },
-            text = { Text(stringResource(Res.string.settings_block_rules_clear_message)) },
+            title = { Text(stringResource(Res.string.settings_content_filter_clear)) },
+            text = { Text(stringResource(Res.string.settings_content_filter_clear_message)) },
             confirmButton = {
-                Button(
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    ),
+                DestructiveConfirmButton(
+                    text = stringResource(Res.string.action_clear),
                     onClick = {
                         confirmingClearAll = false
                         onClearAll()
                     },
-                ) { Text(stringResource(Res.string.settings_block_rules_clear)) }
+                )
             },
             dismissButton = {
                 TextButton(onClick = { confirmingClearAll = false }) {

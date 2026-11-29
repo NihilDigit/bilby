@@ -2,10 +2,7 @@ package dev.bilby.ui
 
 import dev.bilby.ui.components.BilbySearchTopBar
 import dev.bilby.ui.components.EditableFocusTracker
-import dev.bilby.ui.components.LocalContentBlockMatcher
 import dev.bilby.ui.components.LocalCopyNotice
-import dev.bilby.ui.components.LocalVideoBlockActions
-import dev.bilby.ui.components.VideoBlockActions
 import dev.bilby.ui.components.LocalEditableFocusTracker
 import dev.bilby.ui.components.LocalPageRefreshRegistry
 import dev.bilby.ui.components.LocalPageSearchRegistry
@@ -154,6 +151,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import dev.bilby.getString
 import dev.bilby.stringResource
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -292,7 +290,7 @@ import dev.bilby.ui.settings.PlayerCustomizationPage
 import dev.bilby.ui.settings.PlaybackSettingsPage
 import dev.bilby.data.model.ArticleRef
 import dev.bilby.data.model.FeedEntry
-import dev.bilby.ui.settings.BlockRulesPage
+import dev.bilby.ui.settings.ContentFilterSettingsPage
 import dev.bilby.ui.settings.ExcludedFeedPage
 import dev.bilby.ui.settings.PrivacySettingsPage
 import dev.bilby.ui.settings.SettingsScreen
@@ -1041,6 +1039,28 @@ private fun BilbyApp(
             }
         }
     }
+    val blockUpInSearch: (Long, String) -> Unit = remember(container, snackbarHostState, snackbarScope) {
+        { mid, name ->
+            if (mid != 0L) {
+                val displayName = name.trim().ifBlank { "UID $mid" }
+                container.persistScope.launch {
+                    container.settings.addBlockedSearchUp(mid, displayName)
+                }
+                snackbarScope.launch {
+                    val result = snackbarHostState.showSnackbar(
+                        message = getString(Res.string.search_block_up_added, displayName),
+                        actionLabel = getString(Res.string.action_undo),
+                        duration = SnackbarDuration.Short,
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        container.persistScope.launch {
+                            container.settings.removeBlockedSearchUp(mid)
+                        }
+                    }
+                }
+            }
+        }
+    }
     val playDraftQueue: (String?) -> Unit = { chosenBvid ->
         val taken = container.customQueueDraft.consumeAll()
         if (taken.isNotEmpty()) {
@@ -1159,36 +1179,7 @@ private fun BilbyApp(
         }
     }
 
-    val contentBlockMatcher by remember(container) {
-        container.settings.contentBlockMatcher
-    }.collectAsStateWithLifecycle(initialValue = dev.bilby.data.ContentBlockMatcher.EMPTY)
-    val undoLabel = stringResource(Res.string.action_undo)
-    val videoBlockActions = remember(container, snackbarHostState, snackbarScope, undoLabel) {
-        VideoBlockActions { upMid, upName ->
-            snackbarScope.launch {
-                val label = upName.ifBlank { "UID $upMid" }
-                container.settings.addBlockedUp(mid = upMid, name = label)
-                val res = snackbarHostState.showSnackbar(
-                    message = dev.bilby.getString(Res.string.block_up_added, label),
-                    actionLabel = undoLabel,
-                    duration = SnackbarDuration.Short,
-                )
-                if (res == SnackbarResult.ActionPerformed) {
-                    container.settings.removeBlockedUp(upMid)
-                    snackbarHostState.showSnackbar(
-                        dev.bilby.getString(Res.string.block_up_undone, label),
-                        duration = SnackbarDuration.Short,
-                    )
-                }
-            }
-        }
-    }
-
-    CompositionLocalProvider(
-        LocalQueueActions provides queueMenuActions,
-        LocalVideoBlockActions provides videoBlockActions,
-        LocalContentBlockMatcher provides contentBlockMatcher,
-    ) {
+    CompositionLocalProvider(LocalQueueActions provides queueMenuActions) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1444,6 +1435,7 @@ private fun BilbyApp(
                             onOpenFavFolders = { push(FavFolders) },
                             onOpenMessages = { push(Messages) },
                             onOpen = { push(it) },
+                            onBlockUpInSearch = blockUpInSearch,
                         )
                     }
                 }
@@ -1578,6 +1570,7 @@ private fun BilbyApp(
                             onVideoClick = { push(Video(it)) },
                             onUserClick = { push(Space(it)) },
                             onArticleClick = { cv -> push(ArticlePage(cv.toString(), isRead = true)) },
+                            onBlockUpInSearch = blockUpInSearch,
                             onBack = { backStack.removeLastOrNull() },
                         )
                     }
@@ -2121,6 +2114,7 @@ private fun RootTabs(
     onOpenMessages: () -> Unit,
     /** 搜索框里的编号或链接直接打开的那一页,可以是任何一种目的地。 */
     onOpen: (NavKey) -> Unit,
+    onBlockUpInSearch: (Long, String) -> Unit,
 ) {
     val cleanNavPrefs = remember(navigationPrefs) { navigationPrefs.sanitize() }
     val visibleTabs = remember(cleanNavPrefs.primaryTabs) {
@@ -2217,6 +2211,7 @@ private fun RootTabs(
                     onOpenFavFolders = onOpenFavFolders,
                     onOpenMessages = onOpenMessages,
                     onOpen = onOpen,
+                    onBlockUpInSearch = onBlockUpInSearch,
                 )
             }
         }
@@ -2257,6 +2252,7 @@ private fun RootTabs(
                     onOpenFavFolders = onOpenFavFolders,
                     onOpenMessages = onOpenMessages,
                     onOpen = onOpen,
+                    onBlockUpInSearch = onBlockUpInSearch,
                 )
             }
         }
@@ -2753,6 +2749,7 @@ private fun RootTabsContent(
     onOpenFavFolders: () -> Unit,
     onOpenMessages: () -> Unit,
     onOpen: (NavKey) -> Unit,
+    onBlockUpInSearch: (Long, String) -> Unit,
 ) {
     val bottom = PaddingValues(bottom = insets.calculateBottomPadding())
     Box(
@@ -2794,6 +2791,7 @@ private fun RootTabsContent(
                     onUserClick = onUserClick,
                     onOpenArticle = onOpenArticle,
                     onOpen = onOpen,
+                    onBlockUpInSearch = onBlockUpInSearch,
                 )
 
                 RootTab.Profile -> ProfilePane(
@@ -3052,6 +3050,7 @@ private fun SearchPane(
     onUserClick: (Long) -> Unit,
     onOpenArticle: (ArticleRef) -> Unit,
     onOpen: (NavKey) -> Unit,
+    onBlockUpInSearch: (Long, String) -> Unit,
 ) {
     val vm: SearchChatViewModel = viewModel(
         key = "root-search",
@@ -3132,6 +3131,7 @@ private fun SearchPane(
             onArticleClick = { cv -> onOpenArticle(ArticleRef(cv.toString(), isRead = true)) },
             onLoadMore = vm::loadMore,
             onRetry = vm::refresh,
+            onBlockUpInSearch = onBlockUpInSearch,
         ),
     )
 }
@@ -3143,12 +3143,19 @@ private fun SearchResultRoute(
     onVideoClick: (String) -> Unit,
     onUserClick: (Long) -> Unit,
     onArticleClick: (Long) -> Unit,
+    onBlockUpInSearch: (Long, String) -> Unit,
     onBack: () -> Unit,
 ) {
     // keyword 是这个目的地的身份,同一个词压两次由 pushUnique 挡住,不需要 switchTo。
     val vm: SearchResultViewModel = viewModel(
         factory = viewModelFactory {
-            initializer { SearchResultViewModel(keyword, container.searchRepository) }
+            initializer {
+                SearchResultViewModel(
+                    keyword = keyword,
+                    searchRepository = container.searchRepository,
+                    contentFilter = container.settings.contentFilterPrefs,
+                )
+            }
         },
     )
     val state by vm.state.collectAsStateWithLifecycle()
@@ -3193,6 +3200,7 @@ private fun SearchResultRoute(
                 onArticleClick = onArticleClick,
                 onLoadMore = vm::loadMore,
                 onRetry = vm::retry,
+                onBlockUpInSearch = onBlockUpInSearch,
             ),
             modifier = Modifier.padScaffoldExceptBottom(insets),
         )
@@ -3383,7 +3391,7 @@ private fun SettingsPageRoute(
                 onRetryHistoryPause = vm::loadHistoryPause,
                 onOpenBlacklist = onOpenBlacklist,
                 onOpenExcludedFeed = { onOpenSection(SettingsSection.ExcludedFeed) },
-                onOpenBlockRules = { onOpenSection(SettingsSection.BlockRules) },
+                onOpenContentFilter = { onOpenSection(SettingsSection.ContentFilter) },
                 onDanmakusArchiveChange = vm::setDanmakusArchive,
                 onBack = onBack,
             )
@@ -3396,11 +3404,12 @@ private fun SettingsPageRoute(
             onBack = onBack,
         )
 
-        SettingsSection.BlockRules -> BlockRulesPage(
+        SettingsSection.ContentFilter -> ContentFilterSettingsPage(
             state = state,
             onAddKeyword = vm::addBlockedKeyword,
-            onRemoveRule = vm::removeContentBlockRule,
-            onClearAll = vm::clearContentBlockRules,
+            onRemoveKeyword = vm::removeBlockedKeyword,
+            onRemoveSearchUp = vm::removeBlockedSearchUp,
+            onClearAll = vm::clearContentFilters,
             onBack = onBack,
         )
 

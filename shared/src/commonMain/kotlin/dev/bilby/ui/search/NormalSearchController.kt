@@ -10,17 +10,21 @@ import dev.bilby.api.CODE_RISK_CHALLENGE
 import java.time.LocalDate
 import java.time.ZoneId
 import dev.bilby.api.map
+import dev.bilby.data.ContentFilterPrefs
 import dev.bilby.data.SearchArticle
 import dev.bilby.data.SearchPage
 import dev.bilby.data.SearchRepository
 import dev.bilby.data.SearchUser
 import dev.bilby.data.SearchVideo
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -138,30 +142,80 @@ data class NormalSearchState(
  *
  * 生命周期跟着 [scope] 走,宿主用自己的 viewModelScope 传进来即可,不需要另行清理。
  */
-class NormalSearchController(
+class NormalSearchController internal constructor(
     private val scope: CoroutineScope,
-    private val searchRepository: SearchRepository,
+    private val contentFilter: Flow<ContentFilterPrefs>,
+    private val fetchVideos: suspend (
+        query: String,
+        page: Int,
+        order: SearchOrder,
+        duration: SearchDuration,
+        pubTime: SearchPubTime,
+        zone: SearchZone,
+    ) -> BiliResult<SearchPage<SearchVideo>>,
+    private val fetchUsers: suspend (
+        query: String,
+        page: Int,
+        order: SearchUserOrder,
+    ) -> BiliResult<SearchPage<SearchUser>>,
+    private val fetchArticles: suspend (
+        query: String,
+        page: Int,
+        order: SearchOrder,
+    ) -> BiliResult<SearchPage<SearchArticle>>,
 ) {
+    constructor(
+        scope: CoroutineScope,
+        searchRepository: SearchRepository,
+        contentFilter: Flow<ContentFilterPrefs> = flowOf(ContentFilterPrefs()),
+    ) : this(
+        scope = scope,
+        contentFilter = contentFilter,
+        fetchVideos = { query, page, order, duration, pubTime, zone ->
+            searchRepository.searchVideos(
+                keyword = query,
+                page = page,
+                order = order.apiValue,
+                duration = duration.apiValue.takeIf { it != 0 },
+                tids = zone.tids,
+                pubTime = pubTime.window(),
+            ).map { SearchPage(it.items, it.hasMore) }
+        },
+        fetchUsers = { query, page, order ->
+            searchRepository.searchUserPage(query, page, order.apiValue, order.ascending)
+        },
+        fetchArticles = { query, page, order ->
+            searchRepository.searchArticles(query, page, order.apiValue)
+        },
+    )
+
     private val _state = MutableStateFlow(NormalSearchState())
     val state: StateFlow<NormalSearchState> = _state.asStateFlow()
+
+    private var currentFilter: ContentFilterPrefs =
+        (contentFilter as? StateFlow<ContentFilterPrefs>)?.value ?: ContentFilterPrefs()
+    private val filterReady = CompletableDeferred<Unit>().apply {
+        if (contentFilter is StateFlow<*>) complete(Unit)
+    }
+
+    private suspend fun awaitCurrentFilter(): ContentFilterPrefs {
+        filterReady.await()
+        return currentFilter
+    }
 
     private val videoPager = Pager(
         scope = scope,
         key = { it.bvid },
         fetch = { query, page ->
             val s = _state.value
-            searchRepository.searchVideos(
-                keyword = query,
-                page = page,
-                order = s.order.apiValue,
-                duration = s.duration.apiValue.takeIf { it != 0 },
-                tids = s.zone.tids,
-                pubTime = s.pubTime.window(),
-            ).map { SearchPage(it.items, it.hasMore) }
+            fetchVideos(query, page, s.order, s.duration, s.pubTime, s.zone)
         },
         read = { it.videos },
         write = { s, list -> s.copy(videos = list) },
         state = _state,
+        shouldFilter = { video, filter -> filter.matchesSearchVideo(video) },
+        awaitFilter = ::awaitCurrentFilter,
+        activeFilter = { currentFilter },
     )
 
     private val userPager = Pager(
@@ -169,7 +223,7 @@ class NormalSearchController(
         key = { it.mid },
         fetch = { query, page ->
             val order = _state.value.userOrder
-            searchRepository.searchUserPage(query, page, order.apiValue, order.ascending)
+            fetchUsers(query, page, order)
         },
         read = { it.users },
         write = { s, list -> s.copy(users = list) },
@@ -179,11 +233,30 @@ class NormalSearchController(
     private val articlePager = Pager(
         scope = scope,
         key = { it.id },
-        fetch = { query, page -> searchRepository.searchArticles(query, page, _state.value.articleOrder.apiValue) },
+        fetch = { query, page -> fetchArticles(query, page, _state.value.articleOrder) },
         read = { it.articles },
         write = { s, list -> s.copy(articles = list) },
         state = _state,
+        shouldFilter = { article, filter -> filter.matchesSearchArticle(article) },
+        awaitFilter = ::awaitCurrentFilter,
+        activeFilter = { currentFilter },
     )
+
+    init {
+        scope.launch {
+            try {
+                contentFilter.collect { filter ->
+                    currentFilter = filter
+                    filterReady.complete(Unit)
+                    val query = _state.value.query
+                    videoPager.onFilterChanged(filter, query)
+                    articlePager.onFilterChanged(filter, query)
+                }
+            } finally {
+                filterReady.complete(Unit)
+            }
+        }
+    }
 
     private fun pagerFor(tab: SearchTab): Pager<*> = when (tab) {
         SearchTab.Video -> videoPager
@@ -278,6 +351,11 @@ class NormalSearchController(
         pager.reset(keepVisible = false)
         if (query.isNotEmpty()) pager.start(query)
     }
+
+    internal companion object {
+        /** 单次触发（首屏或翻页）整页被过滤为空时，最多连续自动补拉的下一页次数。 */
+        const val MAX_AUTO_BACKFILL_PAGES = 3
+    }
 }
 
 /**
@@ -288,6 +366,9 @@ class NormalSearchController(
  * - **分页游标在请求发出时归位**,不等响应回来:留到响应落地才写的话,首页在途期间 page 还是
  *   上一次搜索的值,任何一次续页都会从一个与本次查询无关的偏移开始。
  * - **跨页去重**:分页边界上同一条会重出,而 UI 拿它当 LazyColumn 的 key,重复即崩溃。
+ * - **受控补页**:当某页服务端返回非空新条目但过滤后新增可见条数为 0 且 `hasMore == true` 时，
+ *   自动续拉下一页（单次触发最多连续自动补拉 [NormalSearchController.MAX_AUTO_BACKFILL_PAGES] 页），
+ *   避免误显空态或触底预取死锁。
  */
 private class Pager<T>(
     private val scope: CoroutineScope,
@@ -296,9 +377,13 @@ private class Pager<T>(
     private val read: (NormalSearchState) -> SearchListState<T>,
     private val write: (NormalSearchState, SearchListState<T>) -> NormalSearchState,
     private val state: MutableStateFlow<NormalSearchState>,
+    private val shouldFilter: (T, ContentFilterPrefs) -> Boolean = { _, _ -> false },
+    private val awaitFilter: suspend () -> ContentFilterPrefs = { ContentFilterPrefs() },
+    private val activeFilter: () -> ContentFilterPrefs = { ContentFilterPrefs() },
 ) {
     private var page = 1
     private val seen = mutableSetOf<Any>()
+    private val rawItems = mutableListOf<T>()
     private var generation = 0
     private var job: Job? = null
 
@@ -313,12 +398,13 @@ private class Pager<T>(
         job?.cancel()
         page = 1
         seen.clear()
+        rawItems.clear()
         update { if (keepVisible) it.copy(started = false, error = null) else SearchListState() }
     }
 
     fun start(query: String) {
         update { it.copy(started = true, loading = true, appending = false, error = null, hasMore = true) }
-        run(query, page = 1)
+        run(query, startPage = 1)
     }
 
     /**
@@ -328,35 +414,99 @@ private class Pager<T>(
     fun loadMore(query: String) {
         val current = read(state.value)
         if (!current.started || current.loading || current.error != null) return
-        if (current.appending || !current.hasMore || current.items.isEmpty()) return
+        if (current.appending || !current.hasMore || (current.items.isEmpty() && rawItems.isEmpty())) return
         update { it.copy(appending = true) }
-        run(query, page = page + 1)
+        run(query, startPage = page + 1)
     }
 
-    private fun run(query: String, page: Int) {
+    /**
+     * 屏蔽规则变化时就地重筛已拉取的原始条目（取消屏蔽可无请求恢复）。
+     * 若当前可见结果被全部滤空且服务端仍有下一页，自动补拉下一页避免停在假空态。
+     */
+    fun onFilterChanged(filter: ContentFilterPrefs, query: String) {
+        val current = read(state.value)
+        if (!current.started || rawItems.isEmpty()) return
+        val visible = rawItems.filterNot { shouldFilter(it, filter) }
+        update { it.copy(items = visible) }
+        if (visible.isEmpty() && !current.loading && !current.appending && current.error == null && current.hasMore && query.isNotEmpty()) {
+            update { it.copy(appending = true) }
+            run(query, startPage = page + 1)
+        }
+    }
+
+    private fun run(query: String, startPage: Int) {
         val gen = ++generation
-        if (page == 1) this.page = 1
+        if (startPage == 1) this.page = 1
         job?.cancel()
         job = scope.launch {
             try {
-                val result = fetch(query, page)
+                awaitFilter()
                 if (gen != generation) return@launch
-                when (result) {
-                    is BiliResult.Ok -> {
-                        this@Pager.page = page
-                        if (page == 1) seen.clear()
-                        val fresh = result.value.items.filter { seen.add(key(it)) }
-                        update {
-                            it.copy(
-                                items = if (page == 1) fresh else it.items + fresh,
-                                hasMore = result.value.hasMore,
-                                error = null,
-                            )
+                var currentPage = startPage
+                var autoBackfills = 0
+                var hasPublishedFirstPage = startPage != 1
+                var lastHasMore = read(state.value).hasMore
+                while (true) {
+                    val result = fetch(query, currentPage)
+                    if (gen != generation) return@launch
+                    when (result) {
+                        is BiliResult.Ok -> {
+                            this@Pager.page = currentPage
+                            if (currentPage == 1) {
+                                seen.clear()
+                                rawItems.clear()
+                            }
+                            val freshRaw = result.value.items.filter { seen.add(key(it)) }
+                            rawItems.addAll(freshRaw)
+                            val filter = activeFilter()
+                            val freshVisible = freshRaw.filterNot { shouldFilter(it, filter) }
+                            val serverHasMore = result.value.hasMore
+                            lastHasMore = serverHasMore
+                            val needBackfill = freshRaw.isNotEmpty() &&
+                                freshVisible.isEmpty() &&
+                                serverHasMore &&
+                                autoBackfills < NormalSearchController.MAX_AUTO_BACKFILL_PAGES
+                            if (needBackfill) {
+                                autoBackfills++
+                                currentPage++
+                                continue
+                            }
+                            val visible = rawItems.filterNot { shouldFilter(it, filter) }
+                            hasPublishedFirstPage = true
+                            update {
+                                it.copy(
+                                    items = visible,
+                                    hasMore = serverHasMore,
+                                    error = null,
+                                )
+                            }
+                            break
+                        }
+
+                        is BiliResult.ApiError -> {
+                            val errorText = apiErrorText(result)
+                            if (!hasPublishedFirstPage && currentPage > 1) {
+                                val filter = activeFilter()
+                                val visible = rawItems.filterNot { shouldFilter(it, filter) }
+                                update { it.copy(items = visible, hasMore = lastHasMore, error = errorText) }
+                            } else {
+                                update { it.copy(error = errorText) }
+                            }
+                            break
+                        }
+
+                        is BiliResult.Failure -> {
+                            val errorText = failureText(result.cause)
+                            if (!hasPublishedFirstPage && currentPage > 1) {
+                                val filter = activeFilter()
+                                val visible = rawItems.filterNot { shouldFilter(it, filter) }
+                                update { it.copy(items = visible, hasMore = lastHasMore, error = errorText) }
+                            } else {
+                                update { it.copy(error = errorText) }
+                            }
+                            break
                         }
                     }
-
-                    is BiliResult.ApiError -> update { it.copy(error = apiErrorText(result)) }
-                    is BiliResult.Failure -> update { it.copy(error = failureText(result.cause)) }
                 }
             } finally {
                 // 按当前 generation 释放:被取消的旧一代不该把新一代刚置上的 loading 又扒下来。

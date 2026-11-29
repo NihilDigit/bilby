@@ -57,6 +57,7 @@ data class SearchArticle(
     val publishedAtEpochSeconds: Long,
     val categoryName: String,
     val titleHighlights: List<IntRange> = emptyList(),
+    val authorMid: Long = 0L,
 )
 
 data class SearchVideoPage(val items: List<SearchVideo>, val hasMore: Boolean)
@@ -220,6 +221,7 @@ class SearchRepository(private val client: BiliClient) {
             replyCount = reply,
             publishedAtEpochSeconds = pubTime,
             categoryName = categoryName,
+            authorMid = mid,
         )
     }
 

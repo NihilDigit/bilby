@@ -799,19 +799,23 @@
 
     <!-- Confirmation for restoring every excluded uploader -->
     <string name="settings_feed_clear_excluded_message">The exclusion list is emptied and posts from these uploaders return to the feed.</string>
-    <string name="menu_block_up">Block this creator</string>
-    <string name="block_up_added">Blocked %1$s in feed and search</string>
-    <string name="block_up_undone">Unblocked %1$s</string>
-    <string name="settings_block_rules">Local content filters</string>
-    <string name="settings_block_rules_subtitle">Hide matching creators and title keywords locally in feed and search</string>
-    <string name="settings_block_rules_count">%1$d rules</string>
-    <string name="settings_block_keyword_hint">Keyword to block in titles or creator names</string>
-    <string name="settings_block_keyword_add">Add</string>
-    <string name="settings_block_rule_up_prefix">Creator</string>
-    <string name="settings_block_rule_remove">Remove</string>
-    <string name="settings_block_rules_empty">No filter rules yet. Long-press any video to block a creator or add keywords here.</string>
-    <string name="settings_block_rules_clear">Clear filter rules</string>
-    <string name="settings_block_rules_clear_message">All blocked creator and keyword rules will be cleared.</string>
+
+    <!-- Search & keyword local filters (orthogonal to feed exclusion) -->
+    <string name="menu_block_up_in_search">Block creator in search</string>
+    <string name="search_block_up_added">Blocked %1$s in search results</string>
+    <string name="settings_feed_excluded_subtitle">Hidden only in the subscription feed; still visible in search and profiles</string>
+    <string name="settings_content_filter">Search &amp; keyword filters</string>
+    <string name="settings_content_filter_subtitle">Hide selected creators in search and filter keywords in search and feed</string>
+    <string name="settings_content_filter_count">%1$d rules</string>
+    <string name="settings_content_filter_keyword_section">Blocked keywords</string>
+    <string name="settings_content_filter_keyword_hint">Enter a keyword for titles or posts</string>
+    <string name="settings_content_filter_keyword_add">Add</string>
+    <string name="settings_content_filter_keyword_empty">No blocked keywords. Matching search results and subscription posts are hidden.</string>
+    <string name="settings_content_filter_search_ups_section">Blocked creators in search</string>
+    <string name="settings_content_filter_search_ups_empty">No creators blocked in search. Add one from any search result menu.</string>
+    <string name="settings_content_filter_remove">Remove</string>
+    <string name="settings_content_filter_clear">Clear all rules</string>
+    <string name="settings_content_filter_clear_message">All search-blocked creators and keywords will be removed, and hidden items will appear again.</string>
 
     <!-- Live room connection notices -->
     <string name="live_notice_disconnected">Disconnected</string>

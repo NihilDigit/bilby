@@ -864,19 +864,23 @@
 
     <!-- 排除名单全部恢复的确认 -->
     <string name="settings_feed_clear_excluded_message">排除名单会清空，这些 UP 主的投稿重新出现在动态里。</string>
-    <string name="menu_block_up">屏蔽这位 UP 主</string>
-    <string name="block_up_added">已屏蔽 %1$s，动态与搜索将自动过滤</string>
-    <string name="block_up_undone">已取消屏蔽 %1$s</string>
-    <string name="settings_block_rules">本地内容屏蔽</string>
-    <string name="settings_block_rules_subtitle">按 UP 主或标题关键词在动态与搜索中本地过滤</string>
-    <string name="settings_block_rules_count">%1$d 条规则</string>
-    <string name="settings_block_keyword_hint">输入要屏蔽的标题或 UP 主关键词</string>
-    <string name="settings_block_keyword_add">添加</string>
-    <string name="settings_block_rule_up_prefix">UP</string>
-    <string name="settings_block_rule_remove">移除</string>
-    <string name="settings_block_rules_empty">暂无屏蔽规则，可长按视频屏蔽 UP 主或在此添加关键词</string>
-    <string name="settings_block_rules_clear">清空屏蔽规则</string>
-    <string name="settings_block_rules_clear_message">已添加的 UP 主与关键词屏蔽规则都会被清除。</string>
+
+    <!-- 搜索与关键词本地屏蔽（与订阅流排除名单正交） -->
+    <string name="menu_block_up_in_search">在搜索中屏蔽该 UP 主</string>
+    <string name="search_block_up_added">已在搜索结果中屏蔽 %1$s</string>
+    <string name="settings_feed_excluded_subtitle">仅在订阅动态流中隐藏，主动搜索与个人空间照常可见</string>
+    <string name="settings_content_filter">搜索与关键词屏蔽</string>
+    <string name="settings_content_filter_subtitle">隐藏搜索中的指定 UP 主，并按关键词过滤搜索与订阅动态</string>
+    <string name="settings_content_filter_count">%1$d 项</string>
+    <string name="settings_content_filter_keyword_section">屏蔽关键词</string>
+    <string name="settings_content_filter_keyword_hint">输入标题或动态正文关键词</string>
+    <string name="settings_content_filter_keyword_add">添加</string>
+    <string name="settings_content_filter_keyword_empty">未添加屏蔽关键词，命中关键词的搜索结果与订阅动态会被隐藏。</string>
+    <string name="settings_content_filter_search_ups_section">搜索屏蔽的 UP 主</string>
+    <string name="settings_content_filter_search_ups_empty">未在搜索中屏蔽任何 UP 主，可在搜索结果菜单中添加。</string>
+    <string name="settings_content_filter_remove">移除</string>
+    <string name="settings_content_filter_clear">清空全部规则</string>
+    <string name="settings_content_filter_clear_message">搜索屏蔽的 UP 主与关键词列表都会被清空，相关内容将重新显示。</string>
 
     <!-- 直播间的连接状态提示 -->
     <string name="live_notice_disconnected">连接已断开</string>
