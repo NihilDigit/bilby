@@ -93,4 +93,87 @@ class SubtitleCueTest {
         assertNull(tracks.findBestMatch(""))
         assertNull(tracks.findBestMatch("ja"))
     }
+
+    @Test
+    fun `单语内部换行保持一致主样式,不误判为双语副行`() {
+        val zhMultiLine = listOf(
+            SubtitleCue(fromMillis = 0, toMillis = 4_000, text = "今天我们来聊一个有意思的\n计算机图形学话题"),
+        )
+        assertEquals(
+            listOf(
+                SubtitleDisplayLine("今天我们来聊一个有意思的", secondary = false),
+                SubtitleDisplayLine("计算机图形学话题", secondary = false),
+            ),
+            zhMultiLine.toDisplayLines(),
+        )
+
+        val enMultiLine = listOf(
+            SubtitleCue(fromMillis = 0, toMillis = 4_000, text = "This is a long sentence\nwrapped into two lines"),
+        )
+        assertEquals(
+            listOf(
+                SubtitleDisplayLine("This is a long sentence", secondary = false),
+                SubtitleDisplayLine("wrapped into two lines", secondary = false),
+            ),
+            enMultiLine.toDisplayLines(),
+        )
+
+        val zhWithEnglishWord = listOf(
+            SubtitleCue(fromMillis = 0, toMillis = 4_000, text = "这一节讲的是\nKotlin 协程调度"),
+        )
+        assertEquals(
+            listOf(
+                SubtitleDisplayLine("这一节讲的是", secondary = false),
+                SubtitleDisplayLine("Kotlin 协程调度", secondary = false),
+            ),
+            zhWithEnglishWord.toDisplayLines(),
+        )
+    }
+
+    @Test
+    fun `重叠多条 cue 与明确双语单条 cue 才标记副行`() {
+        val overlapping = listOf(
+            SubtitleCue(fromMillis = 1_000, toMillis = 4_000, text = "主台词第一行\n主台词第二行"),
+            SubtitleCue(fromMillis = 1_500, toMillis = 3_000, text = "补充译文"),
+        )
+        assertEquals(
+            listOf(
+                SubtitleDisplayLine("主台词第一行", secondary = false),
+                SubtitleDisplayLine("主台词第二行", secondary = false),
+                SubtitleDisplayLine("补充译文", secondary = true),
+            ),
+            overlapping.toDisplayLines(),
+        )
+
+        val singleBilingual = listOf(
+            SubtitleCue(fromMillis = 1_000, toMillis = 4_000, text = "Hello, world!\n你好，世界！"),
+        )
+        assertEquals(
+            listOf(
+                SubtitleDisplayLine("Hello, world!", secondary = false),
+                SubtitleDisplayLine("你好，世界！", secondary = true),
+            ),
+            singleBilingual.toDisplayLines(),
+        )
+    }
+
+    @Test
+    fun `超长跨度 cue 单独索引,常规回溯窗口封顶且不丢失超长字幕`() {
+        val watermark = SubtitleCue(fromMillis = 0, toMillis = 600_000, text = "译者署名")
+        val normalCues = (1..200).map { i ->
+            val start = i * 2_000L
+            SubtitleCue(fromMillis = start, toMillis = start + 1_500L, text = "line-$i")
+        }
+        val all = listOf(watermark) + normalCues
+        // 回溯上限严格封顶于 MAX_SUBTITLE_BACKSCAN_WINDOW_MILLIS
+        assertEquals(MAX_SUBTITLE_BACKSCAN_WINDOW_MILLIS, all.maxCueDurationMillis())
+
+        val index = all.buildSubtitleIndex()
+        assertEquals(1_500L, index.normalMaxDurationMillis)
+        assertEquals(1, index.longCueEntries.size)
+
+        // 在 300s(第 150 条台词期间)仍能同时命中超长字幕与当前台词,并保持原序
+        val activeAt300s = index.cuesAt(300_500L)
+        assertEquals(listOf("译者署名", "line-150"), activeAt300s.map { it.text })
+    }
 }

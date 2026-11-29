@@ -114,6 +114,7 @@ internal fun PlayerSettingsContent(
     onSubtitleTrackChange: (String) -> Unit,
     subtitlePrefs: SubtitlePrefs = SubtitlePrefs(),
     subtitleEditor: SubtitlePrefsEditor? = null,
+    onSubtitlePreviewChange: ((SubtitlePrefs?) -> Unit)? = null,
     modifier: Modifier = Modifier,
     /** 这次下发了的音轨 id,从高到低。只有一条或拿不到时这一段不画。 */
     audioOptions: List<Int> = emptyList(),
@@ -190,7 +191,11 @@ internal fun PlayerSettingsContent(
                 columns = columns,
             )
             if (subtitleEditor != null) {
-                SubtitleStyleControls(prefs = subtitlePrefs, editor = subtitleEditor)
+                SubtitleStyleControls(
+                    prefs = subtitlePrefs,
+                    editor = subtitleEditor,
+                    onPreviewChange = onSubtitlePreviewChange,
+                )
             }
         }
 
@@ -658,6 +663,7 @@ private fun PanelColumn(modifier: Modifier, content: @Composable ColumnScope.() 
 private fun SubtitleStyleControls(
     prefs: SubtitlePrefs,
     editor: SubtitlePrefsEditor,
+    onPreviewChange: ((SubtitlePrefs?) -> Unit)? = null,
 ) {
     var fontScale by remember(prefs.fontScale) { mutableFloatStateOf(prefs.fontScale) }
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -670,7 +676,11 @@ private fun SubtitleStyleControls(
     }
     Slider(
         value = fontScale,
-        onValueChange = { fontScale = (it * 20f).roundToInt() / 20f },
+        onValueChange = { raw ->
+            val snapped = (raw * 20f).roundToInt() / 20f
+            fontScale = snapped
+            onPreviewChange?.invoke(prefs.copy(fontScale = snapped))
+        },
         onValueChangeFinished = { editor.setFontScale(fontScale) },
         valueRange = SubtitlePrefs.MIN_FONT_SCALE..SubtitlePrefs.MAX_FONT_SCALE,
     )
@@ -686,7 +696,11 @@ private fun SubtitleStyleControls(
     }
     Slider(
         value = bgAlpha,
-        onValueChange = { bgAlpha = (it * 20f).roundToInt() / 20f },
+        onValueChange = { raw ->
+            val snapped = (raw * 20f).roundToInt() / 20f
+            bgAlpha = snapped
+            onPreviewChange?.invoke(prefs.copy(backgroundAlpha = snapped))
+        },
         onValueChangeFinished = { editor.setBackgroundAlpha(bgAlpha) },
         valueRange = SubtitlePrefs.MIN_BG_ALPHA..SubtitlePrefs.MAX_BG_ALPHA,
     )
@@ -702,7 +716,11 @@ private fun SubtitleStyleControls(
     }
     Slider(
         value = offsetDp,
-        onValueChange = { offsetDp = (it / 4f).roundToInt() * 4f },
+        onValueChange = { raw ->
+            val snapped = (raw / 4f).roundToInt() * 4f
+            offsetDp = snapped
+            onPreviewChange?.invoke(prefs.copy(bottomOffsetDp = snapped.roundToInt()))
+        },
         onValueChangeFinished = { editor.setBottomOffsetDp(offsetDp.roundToInt()) },
         valueRange = SubtitlePrefs.MIN_BOTTOM_OFFSET_DP.toFloat()..SubtitlePrefs.MAX_BOTTOM_OFFSET_DP.toFloat(),
     )
@@ -711,10 +729,14 @@ private fun SubtitleStyleControls(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = Dimens.MinTouchTarget)
             .toggleable(
                 value = prefs.bilingualSecondaryStyle,
                 role = Role.Switch,
-                onValueChange = editor::setBilingualSecondaryStyle,
+                onValueChange = { enabled ->
+                    onPreviewChange?.invoke(prefs.copy(bilingualSecondaryStyle = enabled))
+                    editor.setBilingualSecondaryStyle(enabled)
+                },
             )
             .padding(vertical = Spacing.Tight),
     ) {
@@ -744,7 +766,12 @@ private fun SubtitleStyleControls(
             horizontalArrangement = Arrangement.End,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            TextButton(onClick = editor::resetStyle) {
+            TextButton(
+                onClick = {
+                    onPreviewChange?.invoke(SubtitlePrefs(lan = prefs.lan))
+                    editor.resetStyle()
+                },
+            ) {
                 Text(stringResource(Res.string.settings_subtitle_reset))
             }
         }

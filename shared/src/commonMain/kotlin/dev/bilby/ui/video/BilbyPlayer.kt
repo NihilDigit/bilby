@@ -89,8 +89,8 @@ import dev.bilby.ui.player.sleepTimerLabel
 import dev.bilby.data.QualityOption
 import dev.bilby.player.SubtitleCue
 import dev.bilby.player.SubtitleTrack
-import dev.bilby.player.activeSubtitleText
-import dev.bilby.player.maxCueDurationMillis
+import dev.bilby.player.buildSubtitleIndex
+import dev.bilby.player.toDisplayLines
 import dev.bilby.ui.player.DanmakuFeed
 import dev.bilby.ui.player.DanmakuFontSizeSp
 import dev.bilby.ui.player.DanmakuVoteOverlay
@@ -267,6 +267,22 @@ fun BilbyPlayer(
     var settingsOpen by remember { mutableStateOf(false) }
     // 开的是哪一段。关面板时不清:退场动画里内容要保持原样,下次打开会重新赋值。
     var settingsOnly by remember { mutableStateOf<PlayerSettingsSection?>(null) }
+    var previewSubtitlePrefs by remember { mutableStateOf<SubtitlePrefs?>(null) }
+    LaunchedEffect(settingsOpen) {
+        if (!settingsOpen) previewSubtitlePrefs = null
+    }
+    LaunchedEffect(subtitlePrefs) {
+        val preview = previewSubtitlePrefs ?: return@LaunchedEffect
+        if (
+            kotlin.math.abs(preview.fontScale - subtitlePrefs.fontScale) < 0.001f &&
+            kotlin.math.abs(preview.backgroundAlpha - subtitlePrefs.backgroundAlpha) < 0.001f &&
+            preview.bottomOffsetDp == subtitlePrefs.bottomOffsetDp &&
+            preview.bilingualSecondaryStyle == subtitlePrefs.bilingualSecondaryStyle
+        ) {
+            previewSubtitlePrefs = null
+        }
+    }
+    val effectiveSubtitlePrefs = previewSubtitlePrefs ?: subtitlePrefs
     var danmakuFocusNonce by remember { mutableStateOf(0) }
     val voteUiState = rememberDanmakuVoteUiState(danmakuCid)
     PlayerShell(
@@ -435,8 +451,8 @@ fun BilbyPlayer(
                 SubtitleOverlayLayer(
                     subtitleCues = subtitleCues,
                     progress = progressState,
-                    subtitleBottomTarget = subtitleBottomTarget + if (pip) 0.dp else subtitlePrefs.bottomOffsetDp.dp,
-                    subtitlePrefs = subtitlePrefs,
+                    subtitleBottomTarget = subtitleBottomTarget + if (pip) 0.dp else effectiveSubtitlePrefs.bottomOffsetDp.dp,
+                    subtitlePrefs = effectiveSubtitlePrefs,
                     pip = pip,
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
@@ -566,8 +582,9 @@ fun BilbyPlayer(
                     subtitleTracks = subtitleTracks,
                     currentSubtitleLan = currentSubtitleLan,
                     onSubtitleTrackChange = onSubtitleTrackChange,
-                    subtitlePrefs = subtitlePrefs,
+                    subtitlePrefs = effectiveSubtitlePrefs,
                     subtitleEditor = subtitleEditor,
+                    onSubtitlePreviewChange = { previewSubtitlePrefs = it },
                     audioOptions = audioOptions,
                     currentAudio = currentAudio,
                     onAudioChange = onAudioChange,
@@ -597,21 +614,17 @@ private fun SubtitleOverlayLayer(
     pip: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val maxDuration = remember(subtitleCues) { subtitleCues.maxCueDurationMillis() }
+    val subtitleIndex = remember(subtitleCues) { subtitleCues.buildSubtitleIndex() }
     val posMillis = progress.displayPositionMillis
-    val lines = remember(subtitleCues, maxDuration, posMillis) {
-        subtitleCues.cuesAt(posMillis, maxDuration)
-            .flatMap { it.text.trim().lines() }
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
+    val displayLines = remember(subtitleIndex, posMillis) {
+        subtitleIndex.cuesAt(posMillis).toDisplayLines()
     }
     val subtitleBottom by animateDpAsState(
         targetValue = subtitleBottomTarget,
         animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "subtitle-bottom",
     )
-    if (lines.isNotEmpty()) {
+    if (displayLines.isNotEmpty()) {
         val subtitleShape = MaterialTheme.shapes.small
         val baseTypography = if (pip) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge
         val scale = if (pip) 1f else subtitlePrefs.fontScale
@@ -626,30 +639,32 @@ private fun SubtitleOverlayLayer(
             lineHeight = baseTypography.lineHeight * scale,
             shadow = textShadow,
         )
-        val annotated = remember(lines, pip, subtitlePrefs.bilingualSecondaryStyle) {
+        val annotated = remember(displayLines, pip, subtitlePrefs.bilingualSecondaryStyle) {
             buildAnnotatedString {
-                lines.forEachIndexed { index, line ->
+                displayLines.forEachIndexed { index, line ->
                     if (index > 0) append('\n')
-                    if (index > 0 && !pip && subtitlePrefs.bilingualSecondaryStyle) {
+                    if (line.secondary && !pip && subtitlePrefs.bilingualSecondaryStyle) {
                         withStyle(
                             SpanStyle(
                                 color = Color(0xFFDCE2EC),
                                 fontSize = 0.86.em,
                             ),
                         ) {
-                            append(line)
+                            append(line.text)
                         }
                     } else {
-                        append(line)
+                        append(line.text)
                     }
                 }
             }
         }
+        val borderAlpha = (HudSpecularBorderColor.alpha * (bgAlpha / SubtitlePrefs.DEFAULT_BG_ALPHA))
+            .coerceIn(0f, HudSpecularBorderColor.alpha)
         val backgroundModifier = if (bgAlpha > 0.01f) {
             Modifier
                 .clip(subtitleShape)
                 .background(Color.Black.copy(alpha = bgAlpha))
-                .border(HudSpecularBorderWidth, HudSpecularBorderColor.copy(alpha = bgAlpha.coerceAtMost(0.4f)), subtitleShape)
+                .border(HudSpecularBorderWidth, HudSpecularBorderColor.copy(alpha = borderAlpha), subtitleShape)
         } else {
             Modifier
         }
