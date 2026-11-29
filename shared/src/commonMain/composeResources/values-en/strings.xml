@@ -1011,10 +1011,19 @@
     <string name="feed_burst_expand_rest">Show %1$d more uploads</string>
     <string name="feed_live_count_badge">%1$d live</string>
     <string name="collection_total_count">%1$d videos</string>
+    <string name="collection_watched_count">%1$d watched</string>
     <string name="collection_sort_default">Default order</string>
     <string name="collection_sort_reverse">Reverse order</string>
     <string name="collection_sort_newest">Newest</string>
     <string name="collection_sort_oldest">Oldest</string>
+    <string name="collection_continue_watching">Continue watching</string>
+    <string name="collection_continue_progress">Left off at %1$s</string>
+    <string name="collection_continue_next">Next episode</string>
+    <string name="collection_continue_finished">Watched</string>
+    <string name="settings_clear_collection_progress">Clear collection watch progress</string>
+    <string name="settings_clear_collection_progress_subtitle">Remove locally saved collection and series progress</string>
+    <string name="settings_clear_collection_progress_message">Remove all locally saved collection and series watch progress?</string>
+    <string name="settings_collection_progress_count">%1$d saved</string>
     <string name="agent_steps_count">%1$d steps searched</string>
     <!-- Library in-page search -->
     <string name="history_search_hint">Search watch history</string>

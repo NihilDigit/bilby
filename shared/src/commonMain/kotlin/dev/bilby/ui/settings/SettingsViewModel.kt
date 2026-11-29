@@ -4,6 +4,7 @@ import dev.bilby.api.BiliResult
 import dev.bilby.api.map
 import dev.bilby.api.toHttpsUrl
 import dev.bilby.appendDistinctBy
+import dev.bilby.data.CollectionProgressStore
 import dev.bilby.data.FollowOrder
 import dev.bilby.data.FollowRepository
 import dev.bilby.data.HistoryRepository
@@ -92,6 +93,8 @@ data class SettingsUiState(
     val nightMode: NightModePrefs = NightModePrefs(),
     /** 服务端的「暂停记录观看历史」。不是本机偏好,所以有读不到这一档,见 [HistoryPause]。 */
     val historyPause: HistoryPause = HistoryPause.Loading,
+    /** 本机已记录观看进度的合集与系列数量。 */
+    val collectionProgressCount: Int = 0,
 )
 
 /** 夜间模式“添加 UP 主”选择面板的关注列表分页状态。 */
@@ -135,6 +138,7 @@ class SettingsViewModel(
     private val historyRepository: HistoryRepository,
     private val persistScope: CoroutineScope,
     private val followRepository: FollowRepository? = null,
+    private val collectionProgressStore: CollectionProgressStore? = null,
 ) : ViewModel() {
 
     /**
@@ -309,6 +313,17 @@ class SettingsViewModel(
                 _state.update { it.copy(navigationPrefs = prefs) }
             }
         }
+        collectionProgressStore?.let { store ->
+            viewModelScope.launch {
+                store.observeCount().collect { count ->
+                    _state.update { it.copy(collectionProgressCount = count) }
+                }
+            }
+        }
+    }
+
+    fun clearCollectionProgress() {
+        persist { collectionProgressStore?.clearAll() }
     }
 
     fun clearExcludedFeedMids() {
@@ -392,6 +407,7 @@ class SettingsViewModel(
     fun logout(onDone: () -> Unit) {
         persist {
             settings.clearCredentials()
+            collectionProgressStore?.clearAll()
             onDone()
         }
     }

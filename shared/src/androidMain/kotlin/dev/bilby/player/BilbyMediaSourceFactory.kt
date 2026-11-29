@@ -45,6 +45,7 @@ class BilbyMediaSourceFactory(
 
 private const val EXTRA_ITEM_CID = "cid"
 private const val EXTRA_ITEM_START_MS = "startMs"
+private const val EXTRA_ITEM_FALLBACK_START_MS = "fallbackStartMs"
 private const val EXTRA_ITEM_LOAD = "load"
 private const val EXTRA_ITEM_ROOM_ID = "roomId"
 private const val EXTRA_ITEM_LIVE_QN = "liveQn"
@@ -64,6 +65,10 @@ val MediaItem.cidHint: Long
 /** 指定的起播位置(毫秒),null 表示按续播记录起播。切清晰度要停在原地,走的是这一条。 */
 val MediaItem.startPositionHint: Long?
     get() = requestMetadata.extras?.getLong(EXTRA_ITEM_START_MS, -1L)?.takeIf { it >= 0 }
+
+/** 一次性本机续播兜底位置(毫秒)，仅在云端进度缺失或落后时生效。 */
+val MediaItem.fallbackStartPositionHint: Long?
+    get() = requestMetadata.extras?.getLong(EXTRA_ITEM_FALLBACK_START_MS, -1L)?.takeIf { it > 0 }
 
 /**
  * 第几次装载这一条。**"要不要重新取流"就是靠它表达的。**
@@ -111,6 +116,7 @@ val MediaItem.isLive: Boolean
 fun QueueItem.toMediaItem(
     requestedCid: Long = 0,
     startPositionMillis: Long? = null,
+    fallbackStartPositionMillis: Long? = null,
     loadNonce: Int = 0,
 ): MediaItem = MediaItem.Builder()
     .setMediaId(bvid)
@@ -118,6 +124,7 @@ fun QueueItem.toMediaItem(
         loadParams(
             requestedCid = requestedCid,
             startPositionMillis = startPositionMillis,
+            fallbackStartPositionMillis = fallbackStartPositionMillis,
             loadNonce = loadNonce,
         )
     )
@@ -158,6 +165,7 @@ fun MediaItem.withLoadParams(
     loadNonce: Int,
     requestedCid: Long = 0,
     startPositionMillis: Long? = null,
+    fallbackStartPositionMillis: Long? = null,
     liveQn: Int = this.liveQn,
     onlyAudio: Boolean = this.liveOnlyAudio,
 ): MediaItem = buildUpon()
@@ -165,6 +173,7 @@ fun MediaItem.withLoadParams(
         loadParams(
             requestedCid = requestedCid,
             startPositionMillis = startPositionMillis,
+            fallbackStartPositionMillis = fallbackStartPositionMillis,
             loadNonce = loadNonce,
             roomId = liveRoomId,
             liveQn = liveQn,
@@ -176,6 +185,7 @@ fun MediaItem.withLoadParams(
 private fun loadParams(
     requestedCid: Long = 0,
     startPositionMillis: Long? = null,
+    fallbackStartPositionMillis: Long? = null,
     loadNonce: Int = 0,
     roomId: Long = 0,
     liveQn: Int = 0,
@@ -185,6 +195,7 @@ private fun loadParams(
         Bundle().apply {
             putLong(EXTRA_ITEM_CID, requestedCid)
             putLong(EXTRA_ITEM_START_MS, startPositionMillis ?: -1L)
+            putLong(EXTRA_ITEM_FALLBACK_START_MS, fallbackStartPositionMillis ?: -1L)
             putInt(EXTRA_ITEM_LOAD, loadNonce)
             putLong(EXTRA_ITEM_ROOM_ID, roomId)
             putInt(EXTRA_ITEM_LIVE_QN, liveQn)

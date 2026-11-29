@@ -14,6 +14,7 @@ import dev.bilby.data.DynamicFeedStore
 import dev.bilby.data.DynamicRepository
 import dev.bilby.data.FingerprintStore
 import dev.bilby.danmaku.DanmakuRepository
+import dev.bilby.data.CollectionProgressStore
 import dev.bilby.data.CommentRepository
 import dev.bilby.data.EmoteRepository
 import dev.bilby.data.FavRepository
@@ -123,7 +124,9 @@ class AppContainer(
      *
      * 没有 cookie 刷新这一环:凭据过期就重新扫码,理由见 notes/auth-model.md §7。
      */
-    val tvLoginRepository: TvLoginRepository by lazy { TvLoginRepository(biliClient, settings, deviceFingerprint) }
+    val tvLoginRepository: TvLoginRepository by lazy {
+        TvLoginRepository(biliClient, settings, deviceFingerprint, collectionProgressStore)
+    }
 
 
     val dynamicRepository: DynamicRepository by lazy { DynamicRepository(biliClient) }
@@ -172,6 +175,15 @@ class AppContainer(
     val toViewRepository: ToViewRepository by lazy { ToViewRepository(biliClient) }
 
     val historyRepository: HistoryRepository by lazy { HistoryRepository(biliClient) }
+
+    /** 合集与系列观看进度独立 JSON 存储，脱离 Room 破坏性迁移生命周期。 */
+    val collectionProgressStore: CollectionProgressStore by lazy {
+        CollectionProgressStore(
+            file = java.io.File(platform.filesDir, "collection-progress.json"),
+            json = json,
+            isHistoryPaused = { historyRepository.lastKnownPaused == true },
+        )
+    }
 
     /** 消息中心(回复/@/赞/通知)与私信。两组接口分属两个主机,见它自己的说明。 */
     val messageRepository: MessageRepository by lazy { MessageRepository(biliClient) }

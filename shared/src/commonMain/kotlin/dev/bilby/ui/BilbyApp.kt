@@ -3384,6 +3384,7 @@ private fun SettingsPageRoute(
                 onOpenBlacklist = onOpenBlacklist,
                 onOpenExcludedFeed = { onOpenSection(SettingsSection.ExcludedFeed) },
                 onDanmakusArchiveChange = vm::setDanmakusArchive,
+                onClearCollectionProgress = vm::clearCollectionProgress,
                 onBack = onBack,
             )
         }
@@ -3431,6 +3432,7 @@ private fun rememberSettingsViewModel(container: AppContainer): SettingsViewMode
                 container.historyRepository,
                 container.persistScope,
                 followRepository = container.followRepository,
+                collectionProgressStore = container.collectionProgressStore,
             )
         }
     },
@@ -4572,7 +4574,13 @@ private fun CollectionRoute(
         key = "collection-${key.mid}-${key.isSeason}-${key.id}",
         factory = viewModelFactory {
             initializer {
-                CollectionViewModel(key.mid, key.id, key.isSeason, container.spaceRepository)
+                CollectionViewModel(
+                    mid = key.mid,
+                    id = key.id,
+                    isSeason = key.isSeason,
+                    repository = container.spaceRepository,
+                    progressStore = container.collectionProgressStore,
+                )
             }
         },
     )
@@ -4588,6 +4596,7 @@ private fun CollectionRoute(
         onVideoClick = { item ->
             val index = state.items.indexOf(item).coerceAtLeast(0)
             val page = index / SpaceRepository.COLLECTION_PAGE_SIZE + 1
+            vm.rememberOrder(item.bvid, index)
             onVideoClick(
                 item.bvid,
                 QueueContext.Collection(
@@ -4596,6 +4605,36 @@ private fun CollectionRoute(
                     isSeason = key.isSeason,
                     name = key.name,
                     page = page,
+                    reversed = state.reversed,
+                ),
+            )
+        },
+        onResumeClick = { action ->
+            if (action.cid != 0L || action.fallbackPositionMillis > 0L) {
+                container.partRequest.requestResume(
+                    bvid = action.bvid,
+                    cid = action.cid,
+                    fallbackPositionMillis = action.fallbackPositionMillis,
+                )
+            }
+            val loadedIndex = state.items.indexOfFirst { it.bvid == action.bvid }
+            val anchorPage = if (loadedIndex >= 0) {
+                loadedIndex / SpaceRepository.COLLECTION_PAGE_SIZE + 1
+            } else {
+                dev.bilby.data.computeCollectionAnchorPage(
+                    defaultOrderIndex = action.defaultOrderIndex,
+                    totalCount = state.total.takeIf { it > 0 } ?: action.totalCount,
+                    reversed = state.reversed,
+                )
+            }
+            onVideoClick(
+                action.bvid,
+                QueueContext.Collection(
+                    mid = key.mid,
+                    id = key.id,
+                    isSeason = key.isSeason,
+                    name = key.name,
+                    page = anchorPage,
                     reversed = state.reversed,
                 ),
             )

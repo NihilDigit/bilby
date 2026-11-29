@@ -199,6 +199,9 @@ class VideoRepository(private val client: BiliClient) {
     /** 正在飞的详情请求,按 bvid 归并。见 [getVideoDetail]。 */
     private val detailInFlight = ConcurrentHashMap<String, CompletableDeferred<VideoDetail?>>()
 
+    /** 读取内存缓存中的视频详情（不发起网络请求），供播放层就近获取合集归属与分集序号。 */
+    fun cachedVideoDetail(bvid: String): VideoDetail? = detailCache.get(bvid)
+
     /**
      * 视频详情。**同一条视频的并发请求合并成一次,并在很短的时间内复用结果。**
      *

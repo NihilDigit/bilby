@@ -2341,6 +2341,8 @@ internal fun VideoListTab(
     onVideoClick: (SpaceVideoItem) -> Unit,
     modifier: Modifier = Modifier,
     header: (@Composable () -> Unit)? = null,
+    itemMeta: (@Composable (SpaceVideoItem) -> String?)? = null,
+    itemProgressFraction: ((SpaceVideoItem) -> Float?)? = null,
     @Suppress("UNUSED_PARAMETER") columns: GridCells = GridCells.Fixed(1),
 ) {
     val density = LocalDensity.current
@@ -2397,7 +2399,9 @@ internal fun VideoListTab(
             },
         ) { item ->
             val typeBadge = chargingBadgeText(item.chargingOnly)
-            val rowUi = remember(item, typeBadge) {
+            val metaText = itemMeta?.invoke(item)
+            val progressFraction = itemProgressFraction?.invoke(item)
+            val rowUi = remember(item, typeBadge, metaText, progressFraction) {
                 VideoRowUi(
                     title = item.title,
                     coverUrl = item.coverUrl,
@@ -2405,7 +2409,9 @@ internal fun VideoListTab(
                     dateText = formatDate(item.publishedAtEpochSeconds),
                     playText = item.playCountText,
                     danmakuText = item.danmakuCountText,
+                    meta = metaText,
                     typeBadge = typeBadge,
+                    progressFraction = progressFraction,
                 )
             }
             ContextMenuBox(

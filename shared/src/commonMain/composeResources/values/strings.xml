@@ -1073,10 +1073,19 @@
     <string name="feed_burst_expand_rest">展开其余 %1$d 条连发</string>
     <string name="feed_live_count_badge">%1$d 直播</string>
     <string name="collection_total_count">共 %1$d 个视频</string>
+    <string name="collection_watched_count">已看 %1$d</string>
     <string name="collection_sort_default">默认顺序</string>
     <string name="collection_sort_reverse">倒序排列</string>
     <string name="collection_sort_newest">最新发布</string>
     <string name="collection_sort_oldest">最早发布</string>
+    <string name="collection_continue_watching">继续观看</string>
+    <string name="collection_continue_progress">上次看到 %1$s</string>
+    <string name="collection_continue_next">下一集</string>
+    <string name="collection_continue_finished">已看完</string>
+    <string name="settings_clear_collection_progress">清除合集观看记录</string>
+    <string name="settings_clear_collection_progress_subtitle">清除本机保存的合集与系列观看进度</string>
+    <string name="settings_clear_collection_progress_message">清除本机保存的所有合集与系列观看进度？</string>
+    <string name="settings_collection_progress_count">%1$d 项</string>
     <string name="agent_steps_count">已检索 %1$d 步</string>
     <!-- 媒体库页内搜索 -->
     <string name="history_search_hint">搜索历史记录</string>

@@ -31,7 +31,11 @@ import dev.bilby.getString
 import dev.bilby.getStringBlocking
 import dev.bilby.resources.*
 import dev.bilby.api.BiliResult
+import dev.bilby.data.CollectionKey
+import dev.bilby.data.CollectionPlaybackTarget
+import dev.bilby.data.CollectionProgressStore
 import dev.bilby.data.HeartbeatReporter
+import dev.bilby.data.HistoryRepository
 import dev.bilby.data.LiveRepository
 import dev.bilby.data.PlayEndMode
 import dev.bilby.data.PlayInfo
@@ -45,6 +49,8 @@ import dev.bilby.data.QueueSourceRepository
 import dev.bilby.data.SettingsStore
 import dev.bilby.data.SubtitleRepository
 import dev.bilby.data.VideoRepository
+import dev.bilby.data.resolveCollectionTargets
+import dev.bilby.data.resolveEffectiveResumeMillis
 import dev.bilby.data.resumeAtMillisFor
 import dev.bilby.offline.OfflineItem
 import dev.bilby.offline.OfflineStatus
@@ -151,6 +157,9 @@ class AudioPlaybackService : MediaSessionService() {
 
     /** 进度会话的上报出口,见 [ProgressSession]。 */
     private lateinit var heartbeatReporter: HeartbeatReporter
+    private lateinit var collectionProgressStore: CollectionProgressStore
+    private lateinit var historyRepository: HistoryRepository
+    private var historyPauseProbeStarted = false
 
     /** 这次装载放哪一 P、从哪儿起播,一次解析。见 [LoadResolver]。 */
     private lateinit var loadResolver: LoadResolver
@@ -327,6 +336,8 @@ class AudioPlaybackService : MediaSessionService() {
         persistScope = container.persistScope
         partRequest = container.partRequest
         heartbeatReporter = container.heartbeatReporter
+        collectionProgressStore = container.collectionProgressStore
+        historyRepository = container.historyRepository
         loadResolver = LoadResolver(
             localCopy = offlineStore::completedFor,
             parts = { bvid ->
@@ -586,18 +597,20 @@ class AudioPlaybackService : MediaSessionService() {
         }
         // **指名在入口取走。** 它是一次性的:没被取走就一直挂着,等这条视频某次冷装载时再把
         // 播放位置推到用户几分钟前点的那一 P(见 [PartRequest])。
-        val requestedCid = partRequest.consume(bvid)
+        val startHint = partRequest.consumeHint(bvid)
+        val requestedCid = startHint.cid
+        val fallbackStartMillis = startHint.fallbackPositionMillis.takeIf { it > 0L }
 
         val live = liveFrame
         if (live?.id == frameId) {
-            resumeFrame(live, bvid, requestedCid)
+            resumeFrame(live, bvid, requestedCid, fallbackStartMillis)
             return
         }
         val context = args.getString(EXTRA_QUEUE_CONTEXT)?.let(::decodeQueueContext) ?: QueueContext.Affiliation
         suspendLiveFrame()
         val frame = frames.getOrPut(frameId) { Frame(frameId, context) }
         val snapshot = frame.snapshot
-        if (snapshot != null) restoreFrame(frame, snapshot) else openFrame(frame, bvid, requestedCid)
+        if (snapshot != null) restoreFrame(frame, snapshot) else openFrame(frame, bvid, requestedCid, fallbackStartMillis)
     }
 
     /**
@@ -611,12 +624,18 @@ class AudioPlaybackService : MediaSessionService() {
      * 解析都不发生:在网页上看到后面某一 P,回到 Bilby 还停在旧位置。核对只摆一条提示,跳不跳由
      * 用户点(仓库主人定的,直接落位这个方案被否决过)。
      */
-    private fun resumeFrame(frame: Frame, bvid: String, requestedCid: Long) {
+    private fun resumeFrame(frame: Frame, bvid: String, requestedCid: Long, fallbackStartMillis: Long?) {
         val current = currentItem()?.bvid
         if (current != null) {
             // 指名兑现成一次真正的切 P。已经在放的就是那一 P 时什么都不做:重来一遍只会把画面
             // 打回这一 P 的开头。
-            if (current == bvid && requestedCid != 0L && requestedCid != loadedCid) playPart(requestedCid)
+            if (current == bvid) {
+                if (requestedCid != 0L && requestedCid != loadedCid) {
+                    playPart(requestedCid, fallbackStartMillis ?: 0L)
+                } else if (fallbackStartMillis != null && player.currentPosition < 1_000L) {
+                    player.seekTo(fallbackStartMillis)
+                }
+            }
             reconcileIfLocalCopy(current)
             reconcileCloudProgress(current)
         }
@@ -693,18 +712,28 @@ class AudioPlaybackService : MediaSessionService() {
      * 临时条目只有 bvid:标题与封面由取流时的详情补上(见 [fillDisplayFromDetail]),放哪一 P 由
      * [LoadResolver] 在装载时解析。
      */
-    private fun openFrame(frame: Frame, bvid: String, requestedCid: Long) {
+    private fun openFrame(frame: Frame, bvid: String, requestedCid: Long, fallbackStartMillis: Long?) {
         if (frame.anchorBvid.isEmpty()) frame.anchorBvid = bvid
         finishOpenChain("superseded")
         openChain = PerfTrace.chain("openVideo").also { it.mark("command") }
         frameOrderTouched = false
         val temporary = QueueItem(bvid = bvid, title = "", upName = "", coverUrl = "", durationSeconds = 0)
-            .toMediaItem(requestedCid = requestedCid, loadNonce = nextLoadNonce())
+            .toMediaItem(
+                requestedCid = requestedCid,
+                fallbackStartPositionMillis = fallbackStartMillis,
+                loadNonce = nextLoadNonce(),
+            )
         val kept = replaceQueue(listOf(temporary), 0, playWhenReady = true)
         applyQueueOrder(defaultQueueOrder)
         openChain?.mark("tempQueue")
         liveFrame = frame
-        if (kept && requestedCid != 0L && requestedCid != loadedCid) playPart(requestedCid)
+        if (kept) {
+            if (requestedCid != 0L && requestedCid != loadedCid) {
+                playPart(requestedCid, fallbackStartMillis ?: 0L)
+            } else if (fallbackStartMillis != null && player.currentPosition < 1_000L) {
+                player.seekTo(fallbackStartMillis)
+            }
+        }
         enrichFrame(frame, bvid)
     }
 
@@ -1358,6 +1387,7 @@ class AudioPlaybackService : MediaSessionService() {
         if (mediaItem.isLive) return resolveLiveStream(mediaItem)
         val bvid = mediaItem.mediaId
         val positionOverrideMillis = mediaItem.startPositionHint
+        val fallbackStartMillis = mediaItem.fallbackStartPositionHint
         // 指名的那一 P,全部来自条目自己。页内切 P、切清晰度、重试带着上一次解析出来的那个;
         // 缓存列表点某行写进 [PartRequest] 的那份,由 [activateFrame] 在入口取走并放进 cidHint。
         //
@@ -1369,7 +1399,7 @@ class AudioPlaybackService : MediaSessionService() {
         // 自动连播都不改它,于是缓存库队列里的每一条都走本地。
         val preferLocal = liveFrame?.context is QueueContext.Offline
         when (val plan = loadResolver.resolve(bvid, requestedCid, preferLocal)) {
-            is LoadPlan.LocalCopy -> return localCopySource(mediaItem, plan, positionOverrideMillis)
+            is LoadPlan.LocalCopy -> return localCopySource(mediaItem, plan, positionOverrideMillis, fallbackStartMillis)
 
             LoadPlan.Unresolved -> {
                 BiliLog.w("解析不出要放哪一 P bvid=$bvid")
@@ -1381,6 +1411,7 @@ class AudioPlaybackService : MediaSessionService() {
                     bvid,
                     plan.cid,
                     positionOverrideMillis,
+                    fallbackStartMillis,
                     mediaItem.loadNonce,
                 )
             } catch (failure: IOException) {
@@ -1388,7 +1419,7 @@ class AudioPlaybackService : MediaSessionService() {
                 // 它比"本地也没有"更接近原因。
                 val fallback = loadResolver.localFallback(bvid, plan.cid) ?: throw failure
                 BiliLog.w("在线取流失败,退到本地副本 bvid=$bvid cid=${plan.cid}")
-                localCopySource(mediaItem, fallback, positionOverrideMillis)
+                localCopySource(mediaItem, fallback, positionOverrideMillis, fallbackStartMillis)
             }
         }
     }
@@ -1398,6 +1429,7 @@ class AudioPlaybackService : MediaSessionService() {
         mediaItem: MediaItem,
         plan: LoadPlan.LocalCopy,
         positionOverrideMillis: Long?,
+        fallbackStartMillis: Long?,
     ): MediaSource {
         val cached = plan.item
         // 标题/UP/封面从索引里填。离线时这是元数据唯一的来源。
@@ -1408,7 +1440,12 @@ class AudioPlaybackService : MediaSessionService() {
                 mediaId = cached.bvid,
                 loadNonce = mediaItem.loadNonce,
                 cid = cached.cid,
-                startPositionMillis = positionOverrideMillis ?: plan.startPositionMillis,
+                startPositionMillis = resolveEffectiveResumeMillis(
+                    explicitOverrideMillis = positionOverrideMillis,
+                    cloudOrLocalStartMillis = plan.startPositionMillis,
+                    fallbackResumeMillis = fallbackStartMillis,
+                    durationMillis = cached.durationSeconds * 1000L,
+                ),
                 localCopy = true,
                 // 画质菜单留空:本地只有下载时选的那一档,摆一个点了没用的菜单不如不摆。
                 playInfo = null,
@@ -1476,6 +1513,7 @@ class AudioPlaybackService : MediaSessionService() {
         bvid: String,
         cid: Long,
         positionOverrideMillis: Long?,
+        fallbackStartMillis: Long?,
         loadNonce: Int,
     ): MediaSource {
         fillDisplayFromDetail(bvid)
@@ -1514,12 +1552,19 @@ class AudioPlaybackService : MediaSessionService() {
         val local = offlineStore.completed(bvid, cid)
             ?.takeIf { prefersLocalFiles(it.qualityId, playUrl.streams.qualityId, sessionQuality != 0) }
         if (local != null) {
+            val localDuration = playUrl.durationMillis.takeIf { it > 0L } ?: local.durationSeconds * 1000L
             onResolved(
                 LoadedItem(
                     mediaId = bvid,
                     loadNonce = loadNonce,
                     cid = cid,
-                    startPositionMillis = positionOverrideMillis ?: localCopyResumeMillis(local, playUrl, cid),
+                    startPositionMillis = resolveEffectiveResumeMillis(
+                        explicitOverrideMillis = positionOverrideMillis,
+                        cloudOrLocalStartMillis = localCopyResumeMillis(local, playUrl, cid),
+                        fallbackResumeMillis = fallbackStartMillis,
+                        durationMillis = localDuration,
+                        finishedThresholdMillis = playUrl.finishedThresholdMillis,
+                    ),
                     // 这一次是在线装载:云端核对走会话那条(见 [reconcileCloudProgress]),不走
                     // 本地副本那条,起播位置已经在上面和云端合并过。
                     localCopy = false,
@@ -1541,7 +1586,13 @@ class AudioPlaybackService : MediaSessionService() {
                 mediaId = bvid,
                 loadNonce = loadNonce,
                 cid = cid,
-                startPositionMillis = positionOverrideMillis ?: playUrl.resumeAtMillisFor(cid),
+                startPositionMillis = resolveEffectiveResumeMillis(
+                    explicitOverrideMillis = positionOverrideMillis,
+                    cloudOrLocalStartMillis = playUrl.resumeAtMillisFor(cid),
+                    fallbackResumeMillis = fallbackStartMillis,
+                    durationMillis = playUrl.durationMillis,
+                    finishedThresholdMillis = playUrl.finishedThresholdMillis,
+                ),
                 localCopy = false,
                 playInfo = playUrl,
                 // **实际选中的那一档,不是请求的那一档。** 请求的是偏好(比如 1080P60),这条
@@ -1803,7 +1854,79 @@ class AudioPlaybackService : MediaSessionService() {
             BiliLog.w("建不了进度会话 bvid=$bvid cid=$cid")
             return
         }
-        val session = ProgressSession(aid, cid) { playedTimeSeconds, finished, onConfirmed ->
+        if (historyRepository.lastKnownPaused == null && !historyPauseProbeStarted) {
+            historyPauseProbeStarted = true
+            scope.launch { historyRepository.isPaused() }
+        }
+        fun resolveTargets(): List<CollectionPlaybackTarget> {
+            val frame = liveFrame
+            val count = player.mediaItemCount
+            val currentIdx = player.currentMediaItemIndex
+            val currentTitle = currentItem()?.takeIf { it.bvid == bvid }?.title.orEmpty()
+            val detached = frame?.detached == true
+            val pos = if (frame != null && !detached && count > 0 && currentIdx in 0 until count) {
+                frame.pagination.sourcePositionFor(currentIdx, count)
+            } else {
+                null
+            }
+            val total = if (frame != null && !detached) frame.pagination.sourceTotal else null
+            return resolveCollectionTargets(
+                bvid = bvid,
+                cachedDetail = videoRepository.cachedVideoDetail(bvid),
+                frameContext = frame?.context,
+                frameSource = frame?.source,
+                sourcePosition = pos,
+                sourceTotal = total,
+                detached = detached,
+                fallbackTitle = currentTitle,
+            )
+        }
+        var cachedTargets = resolveTargets()
+        val fallbackDurationMillis = playInfo?.durationMillis?.takeIf { it > 0L }
+            ?: currentItem()?.takeIf { it.bvid == bvid }?.durationSeconds?.takeIf { it > 0L }?.times(1000L)
+            ?: 0L
+        val session = ProgressSession(
+            aid = aid,
+            cid = cid,
+            onProgressRecorded = { positionMillis, durationMillis, completed ->
+                val latest = resolveTargets()
+                if (latest.isNotEmpty()) {
+                    val merged = LinkedHashMap<CollectionKey, CollectionPlaybackTarget>()
+                    cachedTargets.forEach { merged[CollectionKey(it.isSeason, it.id)] = it }
+                    latest.forEach { target ->
+                        val key = CollectionKey(target.isSeason, target.id)
+                        val prev = merged[key]
+                        merged[key] = target.copy(
+                            defaultOrderIndex = target.defaultOrderIndex ?: prev?.defaultOrderIndex,
+                            totalCount = target.totalCount.takeIf { it > 0 } ?: prev?.totalCount ?: 0,
+                            title = target.title.ifBlank { prev?.title.orEmpty() },
+                        )
+                    }
+                    cachedTargets = merged.values.toList()
+                }
+                val targets = cachedTargets
+                if (targets.isEmpty()) return@ProgressSession
+                val effectiveDuration = durationMillis.takeIf { it > 0L }
+                    ?: playInfo?.durationMillis?.takeIf { it > 0L }
+                    ?: fallbackDurationMillis
+                persistScope.launch {
+                    targets.forEach { target ->
+                        collectionProgressStore.recordProgress(
+                            isSeason = target.isSeason,
+                            id = target.id,
+                            bvid = bvid,
+                            cid = cid,
+                            title = target.title,
+                            positionMillis = positionMillis,
+                            durationMillis = effectiveDuration,
+                            completed = completed,
+                            defaultOrderIndex = target.defaultOrderIndex,
+                            totalCount = target.totalCount,
+                        )
+                    }
+                }
+            },
+        ) { playedTimeSeconds, finished, onConfirmed ->
             // 缓存条目的进度与 base 由上报方随结果一起记(成功推两者,没发出去只记本地),
             // 见 [HeartbeatReporter.report]。这里只把确认送回会话。
             heartbeatReporter.report(aid, cid, bvid, playedTimeSeconds, finished) {

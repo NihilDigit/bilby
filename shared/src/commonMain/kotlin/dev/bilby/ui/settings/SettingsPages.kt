@@ -67,6 +67,7 @@ import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
@@ -114,6 +115,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import dev.bilby.stringResource
 import dev.bilby.AppBuild
 import dev.bilby.resources.*
+import dev.bilby.ui.components.DestructiveConfirmButton
 import dev.bilby.ui.navigationBarsBottom
 import dev.bilby.ui.padScaffoldExceptBottom
 import dev.bilby.data.CodecPreference
@@ -1196,8 +1198,10 @@ fun PrivacySettingsPage(
     onOpenBlacklist: () -> Unit,
     onOpenExcludedFeed: () -> Unit,
     onDanmakusArchiveChange: (Boolean) -> Unit,
+    onClearCollectionProgress: () -> Unit = {},
     onBack: (() -> Unit)?,
 ) {
+    var confirmingClearCollectionProgress by rememberSaveable { mutableStateOf(false) }
     SettingsSubPage(stringResource(Res.string.settings_section_privacy), onBack, state.loaded) {
         SettingsGroup {
             // 和这一页其余开关不同,它读的是服务端的账号设置,所以读不到是一种真实状态。三档各画
@@ -1237,6 +1241,25 @@ fun PrivacySettingsPage(
             row { position ->
                 SettingRow(
                     position = position,
+                    icon = Icons.Outlined.VideoLibrary,
+                    title = stringResource(Res.string.settings_clear_collection_progress),
+                    subtitle = stringResource(Res.string.settings_clear_collection_progress_subtitle),
+                    value = if (state.collectionProgressCount > 0) {
+                        stringResource(Res.string.settings_collection_progress_count, state.collectionProgressCount)
+                    } else {
+                        null
+                    },
+                    valueAtEnd = true,
+                    onClick = if (state.collectionProgressCount > 0) {
+                        { confirmingClearCollectionProgress = true }
+                    } else {
+                        null
+                    },
+                )
+            }
+            row { position ->
+                SettingRow(
+                    position = position,
                     icon = Icons.Outlined.Block,
                     title = stringResource(Res.string.blacklist_title),
                     target = RowTarget.Page,
@@ -1269,6 +1292,27 @@ fun PrivacySettingsPage(
                 }
             }
         }
+    }
+    if (confirmingClearCollectionProgress) {
+        AlertDialog(
+            onDismissRequest = { confirmingClearCollectionProgress = false },
+            title = { Text(stringResource(Res.string.settings_clear_collection_progress)) },
+            text = { Text(stringResource(Res.string.settings_clear_collection_progress_message)) },
+            confirmButton = {
+                DestructiveConfirmButton(
+                    text = stringResource(Res.string.action_clear),
+                    onClick = {
+                        confirmingClearCollectionProgress = false
+                        onClearCollectionProgress()
+                    },
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmingClearCollectionProgress = false }) {
+                    Text(stringResource(Res.string.action_cancel))
+                }
+            },
+        )
     }
 }
 
