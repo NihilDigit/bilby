@@ -745,7 +745,7 @@ class AudioPlaybackService : MediaSessionService() {
         val generation = ++openGeneration
         val chain = PerfTrace.chain("queueEnrich")
         enrichJob = scope.launch {
-            val opened = if (allowReplace && frame.context != QueueContext.Offline) {
+            val opened = if (allowReplace && frame.context !is QueueContext.Offline) {
                 if (frame.context is QueueContext.Affiliation && frame.anchorBvid.isNotEmpty()) {
                     queueSourceRepository.open(frame.context, frame.anchorBvid)
                         ?: queueSourceRepository.open(frame.context, bvid)
@@ -823,7 +823,7 @@ class AudioPlaybackService : MediaSessionService() {
      * 而放着本地副本的人此刻多半正好没网,队列里其余条目全要联网的话下一条就停在取流失败上。
      */
     private suspend fun openQueue(context: QueueContext, bvid: String): OpenedQueue? {
-        if (context == QueueContext.Offline) return queueSourceRepository.offline(bvid)
+        if (context is QueueContext.Offline) return queueSourceRepository.offline(bvid, context)
         return queueSourceRepository.open(context, bvid)
             ?: queueSourceRepository.offline(bvid)?.also {
                 BiliLog.w("队列:入口来源打不开,本地有副本,退到缓存库 bvid=$bvid")
@@ -850,7 +850,7 @@ class AudioPlaybackService : MediaSessionService() {
         return true
     }
 
-    /** 仅在正序播到当前已加载队列最后一条或倒序播到第一条、且上次续取未失败时按需续取下一页。 */
+    /** 仅在正序距队尾不足 2 条或倒序距队首不足 2 条、且上次续取未失败时按需续取下一页。 */
     private fun extendNearEdges() {
         val frame = liveFrame ?: return
         if (frame.feed == null || frame.detached || frame.context is QueueContext.Custom) return
@@ -862,12 +862,12 @@ class AudioPlaybackService : MediaSessionService() {
         if (p.loadingAll) return
         when (queueOrder) {
             QueueOrder.Forward -> {
-                if (index >= count - 1 && p.hasAfter && !p.errorAfter && !p.loadingAfter) {
+                if (index >= count - 2 && p.hasAfter && !p.errorAfter && !p.loadingAfter) {
                     extendQueue(before = false)
                 }
             }
             QueueOrder.Reverse -> {
-                if (index <= 0 && p.hasBefore && !p.errorBefore && !p.loadingBefore) {
+                if (index <= 1 && p.hasBefore && !p.errorBefore && !p.loadingBefore) {
                     extendQueue(before = true)
                 }
             }
@@ -1367,7 +1367,7 @@ class AudioPlaybackService : MediaSessionService() {
 
         // 从缓存列表进来的直接放盘上那份,见 [LoadResolver]。判的是活帧的入口:队列补全、续取、
         // 自动连播都不改它,于是缓存库队列里的每一条都走本地。
-        val preferLocal = liveFrame?.context == QueueContext.Offline
+        val preferLocal = liveFrame?.context is QueueContext.Offline
         when (val plan = loadResolver.resolve(bvid, requestedCid, preferLocal)) {
             is LoadPlan.LocalCopy -> return localCopySource(mediaItem, plan, positionOverrideMillis)
 

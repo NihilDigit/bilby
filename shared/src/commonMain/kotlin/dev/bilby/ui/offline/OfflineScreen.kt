@@ -96,6 +96,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dev.bilby.data.QueueContext
 import dev.bilby.formatDurationMillis
 import dev.bilby.formatDurationSeconds
 import dev.bilby.offline.OfflineCollectionGroup
@@ -312,7 +313,7 @@ private data class PendingGroupDelete(
 fun OfflineScreen(
     items: List<OfflineItem>,
     usedBytes: Long,
-    onPlay: (OfflineItem) -> Unit,
+    onPlay: (OfflineItem, QueueContext.Offline) -> Unit,
     onDelete: (OfflineItem) -> Unit,
     onRetry: (OfflineItem) -> Unit,
     /** 保留空默认以兼容未同步清理调用点的过渡期;列表头「听全部」按钮已按产品要求移除。 */
@@ -443,10 +444,26 @@ fun OfflineScreen(
         }
         val queueSummary = remember(inFlight) { inFlight.queueSummary() }
 
-        val rowScope = remember(selectedIds, onPlay, onPause, onResume, onRetry, onToggleSelection, onDelete) {
+        val currentPlayContext = remember(activeCollection?.seasonId, activeUp?.upMid, trimmedQuery) {
+            QueueContext.Offline(
+                seasonId = activeCollection?.seasonId ?: 0L,
+                upMid = activeUp?.upMid ?: 0L,
+                keyword = trimmedQuery,
+            )
+        }
+        val rowScope = remember(
+            selectedIds,
+            onPlay,
+            currentPlayContext,
+            onPause,
+            onResume,
+            onRetry,
+            onToggleSelection,
+            onDelete,
+        ) {
             OfflineRowScope(
                 selectedIds = selectedIds,
-                onPlay = onPlay,
+                onPlay = { item -> onPlay(item, currentPlayContext) },
                 onPause = onPause,
                 onResume = onResume,
                 onRetry = onRetry,

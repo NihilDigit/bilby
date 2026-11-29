@@ -506,122 +506,12 @@ class QueueFeedTest {
     )
 
     @Test
-    fun `NightMergeFeed 按发布时间全局倒序归并多位 UP 主并支持游标续取`() = runTest {
-        val upA = WhitelistedUp(mid = 10L, name = "Alpha")
-        val upB = WhitelistedUp(mid = 20L, name = "Beta")
-        // 每位 UP 共 15 条,每页 10 条:Alpha 取偶数时间戳,Beta 取奇数时间戳。
-        val alphaAll = (1..15).reversed().map { i -> i.toLong() to spaceVideo("a$i", ts = i * 20L) }
-        val betaAll = (1..15).reversed().map { i -> (100L + i) to spaceVideo("b$i", ts = i * 20L + 10L, upName = "BetaAuthor") }
-        val requestedCursors = mutableListOf<Pair<Long, Long?>>()
+    fun `QueueContext Offline 与带 upName 的上下文可无损序列化往返且兼容旧格式`() {
+        val legacyOfflineJson = """{"type":"dev.bilby.data.QueueContext.Offline"}"""
+        assertEquals(QueueContext.Offline(), decodeQueueContext(legacyOfflineJson))
 
-        val feed = NightMergeFeed(
-            ups = listOf(upA, upB),
-            batchSize = 10,
-        ) { mid, cursorAid ->
-            requestedCursors += mid to cursorAid
-            val source = if (mid == 10L) alphaAll else betaAll
-            val startIndex = if (cursorAid == null) 0 else source.indexOfFirst { it.first == cursorAid } + 1
-            val slice = source.drop(startIndex).take(10)
-            val hasMore = startIndex + slice.size < source.size
-            SpaceArchiveCursorPage(
-                items = slice.map { it.second },
-                total = source.size,
-                nextCursorAid = if (hasMore) slice.lastOrNull()?.first else null,
-                hasMore = hasMore,
-            )
-        }
-
-        val initial = feed.open("b15")!!
-        assertFalse(feed.hasBefore)
-        assertTrue(feed.hasAfter)
-        assertEquals(0, feed.offsetOfFirst)
-        assertEquals(30, feed.total)
-        assertEquals("b15", initial.first().bvid)
-        assertEquals("BetaAuthor", initial.first().upName)
-        // Alpha 条目接口未填 upName 时回退到白名单名字
-        assertEquals("Alpha", initial.first { it.bvid.startsWith("a") }.upName)
-
-        val all = initial.toMutableList()
-        while (feed.hasAfter) {
-            all += feed.loadAfter()!!
-        }
-        assertEquals(30, all.size)
-        assertEquals(30, feed.total)
-        // 验证全局严格按时间倒序:b15(310), a15(300), b14(290), a14(280), ..., a1(20)
-        val expected = (1..15).reversed().flatMap { i -> listOf("b$i", "a$i") }
-        assertEquals(expected, all.map { it.bvid })
-        assertTrue("Alpha 首屏传 null, 续页传末条 aid=6", (10L to null) in requestedCursors && (10L to 6L) in requestedCursors)
-        assertTrue("Beta 首屏传 null, 续页传末条 aid=106", (20L to null) in requestedCursors && (20L to 106L) in requestedCursors)
-    }
-
-    @Test
-    fun `NightMergeFeed 某位 UP 游标续取失败时停在原处等待重试,不乱序跳过`() = runTest {
-        val upA = WhitelistedUp(mid = 10L, name = "Alpha")
-        val upB = WhitelistedUp(mid = 20L, name = "Beta")
-        val alphaPages = mapOf<Long?, SpaceArchiveCursorPage>(
-            null to SpaceArchiveCursorPage(
-                items = listOf(spaceVideo("a1", 500), spaceVideo("a2", 400)),
-                total = 3,
-                nextCursorAid = 1002L,
-                hasMore = true,
-            ),
-            1002L to SpaceArchiveCursorPage(
-                items = listOf(spaceVideo("a3", 100)),
-                total = 3,
-                nextCursorAid = null,
-                hasMore = false,
-            ),
-        )
-        val betaPages = mapOf<Long?, SpaceArchiveCursorPage>(
-            null to SpaceArchiveCursorPage(
-                items = listOf(spaceVideo("b1", 450)),
-                total = 3,
-                nextCursorAid = 2001L,
-                hasMore = true,
-            ),
-            2001L to SpaceArchiveCursorPage(
-                items = listOf(spaceVideo("b2", 350), spaceVideo("b3", 250)),
-                total = 3,
-                nextCursorAid = null,
-                hasMore = false,
-            ),
-        )
-        var failBetaCursor = true
-
-        val feed = NightMergeFeed(
-            ups = listOf(upA, upB),
-            batchSize = 2,
-        ) { mid, cursorAid ->
-            if (mid == 20L && cursorAid == 2001L && failBetaCursor) return@NightMergeFeed null
-            val pages = if (mid == 10L) alphaPages else betaPages
-            pages[cursorAid]
-        }
-
-        // batchSize = 2,QUEUE_WINDOW 会继续尝试拉取直到 Beta 游标 2001L 失败后停在已确认顺序的前两条 ["a1", "b1"]
-        val opened = feed.open("a1")!!
-        assertEquals(listOf("a1", "b1"), opened.map { it.bvid })
-        assertTrue(feed.hasAfter)
-
-        // Beta 游标继续失败时 loadAfter 返回 null,绝不提前吐出 a2(400) 或 a3(100) 越过未拉到的 b2(350)
-        assertNull(feed.loadAfter())
-
-        // 恢复后重试继续严格按全局时间倒序吐出剩余条目
-        failBetaCursor = false
-        val rest = mutableListOf<QueueItem>()
-        while (feed.hasAfter) {
-            rest += feed.loadAfter()!!
-        }
-        assertEquals(listOf("a2", "b2", "b3", "a3"), rest.map { it.bvid })
-    }
-
-    @Test
-    fun `QueueContext NightMode 与带 upName 的上下文可无损序列化往返`() {
-        val night = QueueContext.NightMode(
-            ups = listOf(WhitelistedUp(123L, "测试UP", "https://example.com/a.jpg")),
-            selectedMid = 123L,
-            anchorPage = 2,
-        )
-        assertEquals(night, decodeQueueContext(encodeQueueContext(night)))
+        val scopedOffline = QueueContext.Offline(seasonId = 88L, upMid = 0L, keyword = "教程")
+        assertEquals(scopedOffline, decodeQueueContext(encodeQueueContext(scopedOffline)))
 
         val archive = QueueContext.UpArchive(
             mid = 456L,

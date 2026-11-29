@@ -76,7 +76,7 @@ data class ToViewUiState(
     val items: List<ToViewItem> = emptyList(),
     val count: Int = 0,
     val capacity: Int = ToViewRepository.CAPACITY,
-    /** true 为最早添加的在前。队列跟着它走,见 [dev.bilby.data.QueueContext.ToView]。 */
+    /** true 为最早添加的在前。 */
     val asc: Boolean = false,
     val clearing: Boolean = false,
     /**

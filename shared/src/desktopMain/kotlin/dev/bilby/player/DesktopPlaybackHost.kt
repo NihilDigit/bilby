@@ -20,6 +20,8 @@ import dev.bilby.data.resumeAtMillisFor
 import dev.bilby.elapsedRealtimeMillis
 import dev.bilby.getString
 import dev.bilby.getStringBlocking
+import dev.bilby.offline.OfflineItem
+import dev.bilby.offline.OfflineStatus
 import dev.bilby.resources.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -124,6 +126,7 @@ class DesktopPlaybackHost(
      */
     private var loadedMediaId: String? = null
     private var loadedCid: Long = 0
+    private var loadedLocalCopy: Boolean = false
 
     /** 装着的这条视频按顺序的全部分 P,上/下一条与自动连播据此先在 P 之间走。 */
     private var loadedParts: List<Long> = emptyList()
@@ -173,7 +176,9 @@ class DesktopPlaybackHost(
                 endMode = prefs.endMode
                 defaultOrder = prefs.order
                 if (firstLoad && liveFrame != null && !frameOrderTouched) {
+                    val orderChanged = queue.order != prefs.order
                     queue.order = prefs.order
+                    if (orderChanged) extendNearEdges()
                 }
                 firstLoad = false
                 publishState()
@@ -195,20 +200,19 @@ class DesktopPlaybackHost(
         }
     }
 
-    /**
-     * 桌面还不放本地副本:从缓存列表进来的视频也走在线,所以本地那一支恒为空。网络状态桌面
-     * 一律当作通着(见 DesktopPlatform.network),两个探测都用默认值。
-     */
+    /** 与 Android 服务共用 [LoadResolver] 规则:离线缓存入口与断网/弱网时直接放本地 video.m4s + audio.m4s。 */
     private val loadResolver by lazy {
         val app = container()
         LoadResolver(
-            localCopy = { _, _ -> null },
+            localCopy = app.offlineStore::completedFor,
             parts = { bvid ->
                 (app.videoRepository.getVideoDetail(bvid) as? BiliResult.Ok)?.value?.let { detail ->
                     VideoParts(detail.cid, detail.pages.map { it.cid })
                 }
             },
             serverPart = app.subtitleRepository::lastPlayedCid,
+            networkAvailable = { app.platform.network.hasInternet() },
+            networkResponsive = { probeApi(app.biliClient) },
         )
     }
 
@@ -329,6 +333,7 @@ class DesktopPlaybackHost(
         queue.cancelExtend()
         queue.finishLoadAll()
         sleepTimer.cancel()
+        persistCachedProgress()
         progressSession?.flush()
         pause()
         publishState()
@@ -337,12 +342,14 @@ class DesktopPlaybackHost(
     private fun leaveFrame(frameId: String) {
         if (frameId.isNotEmpty() && liveFrame?.id != frameId) return
         sleepTimer.cancel()
+        persistCachedProgress()
         progressSession?.flush()
         pause()
     }
 
     override fun stop() {
         // 关窗/停播路径运行在 EDT 上，用非阻塞 observedPositionMillis 避免同步 JNI 抢 mpv 核心锁卡死退出。
+        persistCachedProgress()
         closeProgressSession(atMillis = player?.observedPositionMillis)
         loadJob?.cancel()
         tickJob?.cancel()
@@ -645,7 +652,7 @@ class DesktopPlaybackHost(
         frame.enriching = true
         val generation = ++openGeneration
         enrichJob = scope.launch {
-            val opened = if (allowReplace && frame.context != QueueContext.Offline) {
+            val opened = if (allowReplace && frame.context !is QueueContext.Offline) {
                 val repository = container().queueSourceRepository
                 if (frame.context is QueueContext.Affiliation && frame.anchorBvid.isNotEmpty()) {
                     repository.open(frame.context, frame.anchorBvid)
@@ -707,7 +714,7 @@ class DesktopPlaybackHost(
 
     private suspend fun openQueue(context: QueueContext, bvid: String): OpenedQueue? {
         val repository = container().queueSourceRepository
-        if (context == QueueContext.Offline) return repository.offline(bvid)
+        if (context is QueueContext.Offline) return repository.offline(bvid, context)
         return repository.open(context, bvid)
             ?: repository.offline(bvid)?.also {
                 BiliLog.w("队列:入口来源打不开,本地有副本,退到缓存库 bvid=$bvid")
@@ -1009,7 +1016,9 @@ class DesktopPlaybackHost(
      */
     private fun moveTo(index: Int, playWhenReady: Boolean, startMillis: Long? = null, completed: Boolean = false) {
         if (!queue.moveTo(index)) return
-        closeProgressSession(atMillis = player?.positionMillis, completed = completed)
+        val atMillis = player?.positionMillis
+        persistCachedProgress(atMillis ?: 0L)
+        closeProgressSession(atMillis = atMillis, completed = completed)
         player?.mediamp?.stopPlayback()
         currentQuality = 0
         loadCurrent(playWhenReady, startMillis = startMillis)
@@ -1046,6 +1055,7 @@ class DesktopPlaybackHost(
             if (item.bvid != loadedMediaId) loadedParts = emptyList()
             loadedMediaId = item.bvid
             loadedCid = resolved.cid
+            loadedLocalCopy = resolved.localCopy
             playInfo = resolved.playInfo
             currentTrackVolume = resolved.playInfo?.volume
             currentQuality = resolved.quality
@@ -1053,7 +1063,7 @@ class DesktopPlaybackHost(
             applyAudioToPlayer()
             publishState()
             val play = pendingPlayWhenReady ?: playWhenReady
-            PlayerLog.d("desktop open id=${item.bvid} cid=${resolved.cid} q=${resolved.quality} start=${resolved.startMillis}")
+            PlayerLog.d("desktop open id=${item.bvid} cid=${resolved.cid} q=${resolved.quality} local=${resolved.localCopy} start=${resolved.startMillis}")
             try {
                 player.open(resolved.source, play, resolved.startMillis)
             } catch (failure: PlaybackException) {
@@ -1078,7 +1088,16 @@ class DesktopPlaybackHost(
             loading = false
             startProgressSession(item.bvid, resolved.cid)
             publishState()
-            if (live == null) loadPartsOf(item.bvid)
+            if (live == null) {
+                loadPartsOf(item.bvid, localOnly = resolved.localCopy)
+                if (resolved.localCopy) {
+                    scope.launch {
+                        container().offlineStore.completedFor(item.bvid, resolved.cid)?.let {
+                            reconcileCachedProgress(it)
+                        }
+                    }
+                }
+            }
             startTicking()
         }
     }
@@ -1089,14 +1108,17 @@ class DesktopPlaybackHost(
         val startMillis: Long,
         val playInfo: PlayInfo?,
         val quality: Int,
+        val localCopy: Boolean = false,
     )
 
-    /** 视频那一支:放哪一 P 交给 [LoadResolver],取流的画质按 Android 的同一套次序。失败时返回 null。 */
+    /** 视频那一支:放哪一 P 交给 [LoadResolver],离线缓存或断网直接放本地文件,有网按 Android 同一套次序。 */
     private suspend fun resolveVideo(bvid: String, requestedCid: Long, startMillis: Long?): Resolved? {
         val app = container()
-        val cid = when (val plan = loadResolver.resolve(bvid, requestedCid)) {
+        val preferLocal = liveFrame?.context is QueueContext.Offline
+        val cid = when (val plan = loadResolver.resolve(bvid, requestedCid, preferLocal)) {
+            is LoadPlan.LocalCopy -> return localCopyResolved(plan, startMillis)
             is LoadPlan.Online -> plan.cid
-            else -> {
+            LoadPlan.Unresolved -> {
                 fail("解析不出要放哪一 P bvid=$bvid", getString(Res.string.playback_error_detail))
                 return null
             }
@@ -1111,13 +1133,33 @@ class DesktopPlaybackHost(
         val info = when (val result = app.videoRepository.getPlayUrl(bvid, cid, quality, prefs.codec.codecIds, audio, prefs.pbpOutroCompletion)) {
             is BiliResult.Ok -> result.value
             is BiliResult.ApiError -> {
+                loadResolver.localFallback(bvid, cid)?.let { fallback ->
+                    BiliLog.w("桌面在线取流接口失败(${result.code}),退到本地副本 bvid=$bvid cid=$cid")
+                    return localCopyResolved(fallback, startMillis)
+                }
                 fail("取流失败 bvid=$bvid code=${result.code} ${result.message}", getString(Res.string.playback_error_stream, result.message))
                 return null
             }
             is BiliResult.Failure -> {
+                loadResolver.localFallback(bvid, cid)?.let { fallback ->
+                    BiliLog.w("桌面在线取流网络失败,退到本地副本 bvid=$bvid cid=$cid")
+                    return localCopyResolved(fallback, startMillis)
+                }
                 fail("取流失败 bvid=$bvid ${result.cause.message}", getString(Res.string.playback_error_network))
                 return null
             }
+        }
+        val local = app.offlineStore.completed(bvid, cid)
+            ?.takeIf { prefersLocalFiles(it.qualityId, info.streams.qualityId, sessionQuality != 0) }
+        if (local != null) {
+            return Resolved(
+                source = localStreamSource(local),
+                cid = cid,
+                startMillis = startMillis ?: localCopyResumeMillis(local, info, cid),
+                playInfo = info,
+                quality = local.qualityId,
+                localCopy = false,
+            )
         }
         return Resolved(
             source = StreamSource(info.streams.videoUrl, info.streams.audioUrl),
@@ -1126,7 +1168,39 @@ class DesktopPlaybackHost(
             playInfo = info,
             // 实际选中的那一档,不是请求的那一档,见 Android 的 resolveOnlineStream。
             quality = info.streams.qualityId,
+            localCopy = false,
         )
+    }
+
+    private fun localCopyResolved(plan: LoadPlan.LocalCopy, startMillis: Long?): Resolved {
+        val cached = plan.item
+        fillItemDisplay(cached.bvid, cached.title, cached.upName, cached.coverUrl, cached.durationSeconds)
+        return Resolved(
+            source = localStreamSource(cached),
+            cid = cached.cid,
+            startMillis = startMillis ?: plan.startPositionMillis,
+            playInfo = null,
+            quality = cached.qualityId,
+            localCopy = true,
+        )
+    }
+
+    private fun localStreamSource(cached: OfflineItem): StreamSource {
+        val store = container().offlineStore
+        val videoPath = store.videoFile(cached.bvid, cached.cid).absolutePath
+        val audioPath = store.audioFile(cached.bvid, cached.cid).takeIf { it.isFile }?.absolutePath
+        return StreamSource(video = videoPath, audio = audioPath)
+    }
+
+    private fun localCopyResumeMillis(local: OfflineItem, playUrl: PlayInfo, cid: Long): Long {
+        val serverMillis = if (playUrl.lastPlayCid == cid) playUrl.lastPlayTimeMillis else 0L
+        val merged = mergeCachedProgress(
+            localMillis = local.watchedPositionMillis,
+            base = local.serverProgressBaseMillis,
+            serverMillis = serverMillis,
+        )
+        val durationMillis = playUrl.durationMillis.takeIf { it > 0 } ?: local.durationSeconds * 1000
+        return resumePositionMillis(merged, durationMillis, playUrl.finishedThresholdMillis)
     }
 
     private suspend fun resolveLive(command: PlaybackCommand.OpenLive): Resolved? {
@@ -1181,19 +1255,37 @@ class DesktopPlaybackHost(
     }
 
     /** 分 P 清单不随装载一起等。回来时装着的已经不是这一条就作废。 */
-    private fun loadPartsOf(bvid: String) {
+    private fun loadPartsOf(bvid: String, localOnly: Boolean = false) {
         scope.launch {
-            val parts = when (val detail = container().videoRepository.getVideoDetail(bvid)) {
-                is BiliResult.Ok -> detail.value.pages.map { it.cid }
-                else -> {
-                    BiliLog.w("取不到分 P 清单,切换只在视频之间 bvid=$bvid")
-                    emptyList()
+            val parts = if (localOnly) {
+                cachedPartsOf(bvid)
+            } else {
+                when (val detail = container().videoRepository.getVideoDetail(bvid)) {
+                    is BiliResult.Ok -> detail.value.pages.map { it.cid }
+                    else -> {
+                        BiliLog.w("取不到分 P 清单,切换只在视频之间 bvid=$bvid")
+                        emptyList()
+                    }
                 }
             }
             if (loadedMediaId != bvid) return@launch
             loadedParts = parts
             publishState()
         }
+    }
+
+    private suspend fun cachedPartsOf(bvid: String): List<Long> {
+        val cached = container().offlineStore.list().filter { it.bvid == bvid && it.status == OfflineStatus.Completed }
+        if (cached.isEmpty()) return emptyList()
+        if (cached.all { it.partIndex > 0 }) return cached.sortedBy { it.partIndex }.map { it.cid }
+        val detail = (container().videoRepository.getVideoDetail(bvid) as? BiliResult.Ok)?.value
+        if (detail != null) {
+            val cachedCids = cached.mapTo(HashSet()) { it.cid }
+            return detail.pages.map { it.cid }.filter { it in cachedCids }
+        }
+        return cached
+            .sortedWith(compareBy<OfflineItem>({ if (it.partIndex > 0) it.partIndex else Int.MAX_VALUE }, { it.cid }))
+            .map { it.cid }
     }
 
     /**
@@ -1261,6 +1353,7 @@ class DesktopPlaybackHost(
     private fun clearLoaded() {
         loadedMediaId = null
         loadedCid = 0
+        loadedLocalCopy = false
         loadedParts = emptyList()
         playInfo = null
         currentTrackVolume = null
@@ -1306,6 +1399,7 @@ class DesktopPlaybackHost(
     private fun onReachedEnd() {
         if (endHandled) return
         endHandled = true
+        persistCachedProgress(player?.mediamp?.mediaProperties?.value?.durationMillis ?: player?.observedPositionMillis ?: 0L)
         val forceStop = nightStopAtEnd
         nightStopAtEnd = false
         val endOfItem = sleepTimer.state.value.mode == SleepTimerMode.EndOfItem || forceStop
@@ -1441,6 +1535,13 @@ class DesktopPlaybackHost(
     /** 页面重开时问一次云端在这期间有没有被别处写过,规则同 Android 的 reconcileCloudProgress。 */
     private fun reconcileCloudProgress(bvid: String) {
         if (bvid != loadedMediaId) return
+        if (loadedLocalCopy) {
+            val cid = loadedCid
+            scope.launch {
+                container().offlineStore.completedFor(bvid, cid)?.let { reconcileCachedProgress(it) }
+            }
+            return
+        }
         val session = progressSession ?: return
         val cid = loadedCid
         scope.launch {
@@ -1450,6 +1551,41 @@ class DesktopPlaybackHost(
             if (elsewhere == null && cloudResumeMillis == null) return@launch
             setCloudResume(elsewhere, cid = server?.cid ?: 0)
             publishState()
+        }
+    }
+
+    private suspend fun reconcileCachedProgress(cached: OfflineItem) {
+        val lastPlayed = container().subtitleRepository.lastPlayed(cached.bvid, cached.cid) ?: return
+        if (loadedMediaId != cached.bvid || loadedCid != cached.cid) return
+        val serverMillis = if (lastPlayed.cid == cached.cid) lastPlayed.positionMillis else 0L
+        container().offlineStore.recordServerBase(cached.bvid, cached.cid, serverMillis)
+
+        val merged = mergeCachedProgress(
+            localMillis = cached.watchedPositionMillis,
+            base = cached.serverProgressBaseMillis,
+            serverMillis = serverMillis,
+        )
+        if (merged == cached.watchedPositionMillis) {
+            if (cloudResumeMillis != null) {
+                setCloudResume(null)
+                publishState()
+            }
+            return
+        }
+        setCloudResume(
+            resumePositionMillis(merged, cached.durationSeconds * 1000).takeIf { it > 0 },
+            cid = cached.cid,
+        )
+        publishState()
+    }
+
+    private fun persistCachedProgress(positionMillis: Long = player?.observedPositionMillis ?: 0L) {
+        if (!loadedLocalCopy) return
+        val bvid = loadedMediaId ?: return
+        val cid = loadedCid
+        if (cid == 0L || positionMillis <= 0L) return
+        container().persistScope.launch {
+            container().offlineStore.recordProgress(bvid, cid, positionMillis)
         }
     }
 

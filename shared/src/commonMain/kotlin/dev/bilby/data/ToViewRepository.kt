@@ -49,7 +49,7 @@ data class ToViewList(val count: Int, val items: List<ToViewItem>)
  */
 class ToViewRepository(private val client: BiliClient) {
 
-    /** @param asc true 为最早添加的在前。队列续取时要带同一个方向,见 [QueueContext.ToView]。 */
+    /** @param asc true 为最早添加的在前。 */
     suspend fun loadList(asc: Boolean = false): BiliResult<ToViewList> {
         val params = mapOf(
             "pn" to "1",

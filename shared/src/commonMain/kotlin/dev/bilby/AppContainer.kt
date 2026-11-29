@@ -262,7 +262,7 @@ class AppContainer(
     val sponsorBlockRepository: SponsorBlockRepository by lazy { SponsorBlockRepository(httpClient, json) }
 
     val queueSourceRepository: QueueSourceRepository by lazy {
-        QueueSourceRepository(spaceRepository, videoRepository, favRepository, toViewRepository, offlineStore)
+        QueueSourceRepository(spaceRepository, videoRepository, favRepository, offlineStore)
     }
 
     val customQueueDraft: CustomQueueDraftStore by lazy { CustomQueueDraftStore() }

@@ -3,10 +3,13 @@ package dev.bilby.data
 import dev.bilby.BiliLog
 import dev.bilby.api.BiliResult
 import dev.bilby.getString
+import dev.bilby.offline.OfflineItem
 import dev.bilby.offline.OfflineStatus
 import dev.bilby.offline.OfflineStore
 import dev.bilby.player.QueueItem
 import dev.bilby.resources.*
+import dev.bilby.ui.components.MetaSeparator
+import dev.bilby.ui.components.matchesLibraryQuery
 
 /**
  * 打开好的一份队列:当前视频附近的一段、来源名、目录入口,以及往两头续取用的 [feed]。
@@ -40,7 +43,6 @@ class QueueSourceRepository(
     private val spaceRepository: SpaceRepository,
     private val videoRepository: VideoRepository,
     private val favRepository: FavRepository,
-    private val toViewRepository: ToViewRepository,
     private val offlineStore: OfflineStore,
 ) {
 
@@ -56,25 +58,8 @@ class QueueSourceRepository(
             source = QueueSource(context.mid, context.id, context.isSeason, context.name),
         )
         is QueueContext.UpArchive -> openUpArchive(context, bvid)
-        is QueueContext.NightMode -> openNightMode(context, bvid)
         is QueueContext.FavFolder -> openFavFolder(context, bvid)
-        is QueueContext.ToView -> {
-            when (val r = toViewRepository.loadList(context.asc)) {
-                // 番剧与课程不进队列,理由同收藏夹那一支。
-                is BiliResult.Ok -> openFeed(
-                    feed = StaticFeed(
-                        r.value.items.filter { it.playable }.map {
-                            QueueItem(it.bvid, it.title, it.upName, it.coverUrl, it.durationSeconds)
-                        },
-                    ),
-                    bvid = bvid,
-                    label = getString(Res.string.tab_toview),
-                    source = null,
-                )
-                else -> null.also { BiliLog.w("队列:拉取稍后再看失败") }
-            }
-        }
-        QueueContext.Offline -> offline(bvid)
+        is QueueContext.Offline -> offline(bvid, context)
         is QueueContext.Custom -> openFeed(
             feed = StaticFeed(
                 context.items.map {
@@ -92,62 +77,17 @@ class QueueSourceRepository(
      *
      * 缓存库按 (bvid, cid) 一 P 一条,队列行是视频不是分 P:不收拢的话同一视频缓了两个 P 就是
      * 两行同 bvid,队列面板拿 bvid 当 LazyColumn key,真机上直接崩。
+     * 支持按合集、UP 主或页内搜索词限定作用域;筛选子集不含当前视频时安全退回全部已完成缓存。
      */
-    suspend fun offline(bvid: String): OpenedQueue? {
-        val cached = offlineStore.list()
-            .filter { it.status == OfflineStatus.Completed }
-            .sortedByDescending { it.createdAtMillis }
-            .distinctBy { it.bvid }
-        if (cached.none { it.bvid == bvid }) return null
-        return openFeed(
-            feed = StaticFeed(
-                cached.map { QueueItem(it.bvid, it.title, it.upName, it.coverUrl, it.durationSeconds) },
-            ),
-            bvid = bvid,
-            label = getString(Res.string.offline_title),
-            source = null,
-        )
-    }
-
-    private suspend fun openNightMode(context: QueueContext.NightMode, bvid: String): OpenedQueue? {
-        val prefix = context.ruleName.ifBlank { getString(Res.string.settings_section_night_mode) }
-        val selectedMid = context.selectedMid
-        if (selectedMid == null) {
-            if (context.ups.isEmpty()) return null
-            return openFeed(
-                feed = NightMergeFeed(spaceRepository, context.ups),
-                bvid = bvid,
-                label = getString(Res.string.queue_source_night_all, prefix),
-                source = null,
-            )
-        }
-        val selectedUp = context.ups.firstOrNull { it.mid == selectedMid }
-        val fallbackUpName = selectedUp?.name.orEmpty()
-        // 单 UP 定时白名单走 App 端游标接口（notes/space-archive-cursor.md），避免深页号 web 风控。
-        val feed = ArchiveCursorFeed { aid, newer, includeCursor ->
-            when (
-                val r = spaceRepository.loadArchiveCursor(
-                    mid = selectedMid,
-                    aid = aid,
-                    newer = newer,
-                    includeCursor = includeCursor,
-                    order = SpaceArchiveOrder.Pubdate,
-                )
-            ) {
-                is BiliResult.Ok -> r.value.withFallbackUpName(fallbackUpName)
-                else -> null.also { BiliLog.w("队列:定时白名单游标拉取投稿失败 mid=$selectedMid aid=$aid newer=$newer") }
-            }
-        }
-        val items = feed.open(bvid) ?: return null
-        val upName = fallbackUpName.takeIf { it.isNotBlank() }
-            ?: items.firstOrNull { it.upName.isNotBlank() }?.upName.orEmpty()
-        val label = if (upName.isNotBlank()) {
-            getString(Res.string.queue_source_night_up, prefix, upName)
-        } else {
-            getString(Res.string.queue_source_night_all, prefix)
-        }
-        return OpenedQueue(items, label, source = null, feed = feed)
-    }
+    suspend fun offline(
+        bvid: String,
+        context: QueueContext.Offline = QueueContext.Offline(),
+    ): OpenedQueue? = resolveOfflineQueue(
+        allItems = offlineStore.list(),
+        bvid = bvid,
+        context = context,
+        baseLabel = getString(Res.string.offline_title),
+    )
 
     private suspend fun openUpArchive(context: QueueContext.UpArchive, bvid: String): OpenedQueue? {
         val feed: QueueFeed = when {
@@ -461,3 +401,74 @@ class QueueSourceRepository(
  * (合集详情给的是数值秒,不走这里)。队列面板要显示时长,0 表示不显示。
  */
 internal fun parseDurationText(text: String): Long = dev.bilby.parseDurationSeconds(text)
+
+/**
+ * 纯内存计算离线缓存队列及其来源标签,方便在无资源运行时的单测里覆盖合集/UP 主/关键词作用域与安全回退。
+ */
+internal fun resolveOfflineQueue(
+    allItems: List<OfflineItem>,
+    bvid: String,
+    context: QueueContext.Offline = QueueContext.Offline(),
+    baseLabel: String = "离线缓存",
+): OpenedQueue? {
+    val completed = allItems
+        .filter { it.status == OfflineStatus.Completed }
+        .sortedByDescending { it.createdAtMillis }
+    val trimmedKeyword = context.keyword.trim()
+    val hasScope = context.seasonId != 0L || context.upMid != 0L || trimmedKeyword.isNotEmpty()
+
+    val scoped = if (hasScope) {
+        completed.filter { item ->
+            (context.seasonId == 0L || item.seasonId == context.seasonId) &&
+                (context.upMid == 0L || item.upMid == context.upMid) &&
+                (
+                    trimmedKeyword.isEmpty() || matchesLibraryQuery(
+                        trimmedKeyword,
+                        item.title,
+                        item.partTitle,
+                        item.upName,
+                        item.bvid,
+                        item.seasonTitle,
+                    )
+                    )
+        }
+    } else {
+        completed
+    }
+
+    val scopedUnique = scoped.distinctBy { it.bvid }
+    if (scopedUnique.any { it.bvid == bvid }) {
+        val label = buildOfflineQueueLabel(scoped, context, trimmedKeyword, baseLabel)
+        val queueItems = scopedUnique.map { it.toOfflineQueueItem() }
+        return OpenedQueue(queueItems, label, source = null, feed = StaticFeed(queueItems))
+    }
+
+    if (!hasScope) return null
+    val allUnique = completed.distinctBy { it.bvid }
+    if (allUnique.none { it.bvid == bvid }) return null
+    val fallbackItems = allUnique.map { it.toOfflineQueueItem() }
+    return OpenedQueue(fallbackItems, baseLabel, source = null, feed = StaticFeed(fallbackItems))
+}
+
+private fun buildOfflineQueueLabel(
+    scoped: List<OfflineItem>,
+    context: QueueContext.Offline,
+    trimmedKeyword: String,
+    baseLabel: String,
+): String {
+    val scopeDetail = when {
+        context.seasonId != 0L -> scoped.firstNotNullOfOrNull { it.seasonTitle.takeIf(String::isNotBlank) }
+        context.upMid != 0L -> scoped.firstNotNullOfOrNull { it.upName.takeIf(String::isNotBlank) }
+        trimmedKeyword.isNotEmpty() -> "「$trimmedKeyword」"
+        else -> null
+    }
+    return if (!scopeDetail.isNullOrBlank()) "$baseLabel$MetaSeparator$scopeDetail" else baseLabel
+}
+
+private fun OfflineItem.toOfflineQueueItem(): QueueItem = QueueItem(
+    bvid = bvid,
+    title = title,
+    upName = upName,
+    coverUrl = coverUrl,
+    durationSeconds = durationSeconds,
+)

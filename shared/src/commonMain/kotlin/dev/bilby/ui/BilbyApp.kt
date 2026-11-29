@@ -215,6 +215,7 @@ import dev.bilby.ui.space.queueContext
 import dev.bilby.data.QueueSource
 import dev.bilby.offline.OfflineItem
 import dev.bilby.offline.OfflineStatus
+import dev.bilby.player.QueueItem
 import androidx.compose.material.icons.outlined.Add
 import dev.bilby.data.FavVideo
 import dev.bilby.ui.fav.FavFolderTopBar
@@ -606,11 +607,12 @@ private fun BilbyApp(
         }
         if (frameDetached) return false
         return when (val ctx = video.context) {
-            is QueueContext.NightMode -> ctx.ups.isNotEmpty() &&
-                ctx.ups.all { it.mid in mids } &&
-                (ctx.selectedMid == null || ctx.selectedMid in mids)
             is QueueContext.UpArchive -> ctx.mid in mids
             is QueueContext.Collection -> ctx.mid in mids
+            is QueueContext.Custom -> ctx.items.isNotEmpty() && ctx.items.all { entry ->
+                offlineVerified[entry.bvid] == true ||
+                    resolvedAuthors[entry.bvid]?.any { it in mids } == true
+            }
             else -> false
         }
     }
@@ -721,14 +723,25 @@ private fun BilbyApp(
                         val ctx = key.context
                         when {
                             ctx is QueueContext.Offline -> pushConfirmed(key)
-                            ctx is QueueContext.NightMode -> {
-                                val allowed = ctx.ups.isNotEmpty() &&
-                                    ctx.ups.all { it.mid in mids } &&
-                                    (ctx.selectedMid == null || ctx.selectedMid in mids)
-                                if (allowed) pushConfirmed(key) else showNightBlocked(blockedUpText)
-                            }
                             ctx is QueueContext.UpArchive -> if (ctx.mid in mids) pushConfirmed(key) else showNightBlocked(blockedUpText)
                             ctx is QueueContext.Collection -> if (ctx.mid in mids) pushConfirmed(key) else showNightBlocked(blockedUpText)
+                            ctx is QueueContext.Custom -> {
+                                snackbarScope.launch {
+                                    val allowed = ctx.items.filter { entry ->
+                                        isLocallyCachedOffline(entry.bvid) ||
+                                            resolveAuthorsFor(entry.bvid)?.any { it in currentAllowedMids } == true
+                                    }
+                                    if (!currentNightEngaged) {
+                                        pushConfirmed(key)
+                                    } else if (allowed.isNotEmpty()) {
+                                        val firstBvid = key.bvid.takeIf { b -> allowed.any { it.bvid == b } }
+                                            ?: allowed.first().bvid
+                                        pushConfirmed(key.copy(bvid = firstBvid, context = QueueContext.Custom(allowed)))
+                                    } else {
+                                        showNightBlocked(blockedUpText)
+                                    }
+                                }
+                            }
                             else -> {
                                 val cached = resolvedAuthors[key.bvid]
                                 if (offlineVerified[key.bvid] == true || (cached != null && cached.any { it in mids })) {
@@ -1040,7 +1053,7 @@ private fun BilbyApp(
     val playDraftQueue: (String?) -> Unit = { chosenBvid ->
         val taken = container.customQueueDraft.consumeAll()
         if (taken.isNotEmpty()) {
-            val entries = taken.map {
+            fun toEntries(items: List<QueueItem>): List<CustomQueueEntry> = items.map {
                 CustomQueueEntry(
                     bvid = it.bvid,
                     title = it.title,
@@ -1049,8 +1062,26 @@ private fun BilbyApp(
                     durationSeconds = it.durationSeconds,
                 )
             }
-            val firstBvid = chosenBvid?.takeIf { b -> entries.any { it.bvid == b } } ?: entries.first().bvid
-            push(Video(bvid = firstBvid, context = QueueContext.Custom(entries)))
+            if (!currentNightEngaged) {
+                val entries = toEntries(taken)
+                val firstBvid = chosenBvid?.takeIf { b -> entries.any { it.bvid == b } } ?: entries.first().bvid
+                push(Video(bvid = firstBvid, context = QueueContext.Custom(entries)))
+            } else {
+                snackbarScope.launch {
+                    val allowed = taken.filter { item ->
+                        isLocallyCachedOffline(item.bvid) ||
+                            resolveAuthorsFor(item.bvid)?.any { it in currentAllowedMids } == true
+                    }
+                    val finalItems = if (!currentNightEngaged) taken else allowed
+                    if (finalItems.isEmpty()) {
+                        showNightBlocked(blockedUpText)
+                        return@launch
+                    }
+                    val entries = toEntries(finalItems)
+                    val firstBvid = chosenBvid?.takeIf { b -> entries.any { it.bvid == b } } ?: entries.first().bvid
+                    push(Video(bvid = firstBvid, context = QueueContext.Custom(entries)))
+                }
+            }
         }
     }
 
@@ -1371,7 +1402,10 @@ private fun BilbyApp(
                                 activeStatus = activeNightStatus,
                                 hasVideoPage = hasVideoPage,
                                 onPlayDraftQueue = playDraftQueue,
-                                onVideoClick = { bvid, context -> push(Video(bvid, context = context)) },
+                                onVideoClick = { bvid, upMid ->
+                                    if (upMid > 0L) resolvedAuthors.putIfAbsent(bvid, setOf(upMid))
+                                    push(Video(bvid))
+                                },
                                 onOpenSpace = { push(Space(it)) },
                                 onOpenOffline = { push(Offline) },
                                 onOpenSettings = openSettings,
@@ -1708,9 +1742,9 @@ private fun BilbyApp(
                             // 缓存列表里一行就是一个分 P,点哪一行就该播哪一行。**指名走
                             // [PartRequest] 而不是路由参数**:它是这一下的意图,取走即弃,
                             // 不该在转屏重建之后又把播放器推回这一 P(见 Destinations 的 Video)。
-                            onPlay = { item ->
+                            onPlay = { item, context ->
                                 container.partRequest.request(item.bvid, item.cid)
-                                push(Video(item.bvid, context = QueueContext.Offline))
+                                push(Video(item.bvid, context = context))
                             },
                             onBack = { backStack.removeLastOrNull() },
                         )
@@ -1722,8 +1756,8 @@ private fun BilbyApp(
                     CutoutSafe {
                         ToViewListRoute(
                             container = container,
-                            onVideoClick = { bvid, context -> push(Video(bvid, context = context)) },
-                            onListen = { bvid, context -> push(Video(bvid, listening = true, context = context)) },
+                            onVideoClick = { push(Video(it)) },
+                            onListen = { push(Video(it, listening = true)) },
                             onUpClick = { push(Space(it)) },
                             onBack = { backStack.removeLastOrNull() },
                         )
@@ -3204,12 +3238,12 @@ private fun ProfilePane(
         scrollToTop = scrollToTop,
         showAccountHeader = showAccountHeader,
         onVideoClick = onVideoClick,
-        // 预览按列表页的默认排序(最近添加在前)取,队列跟着同一个方向。
-        onToViewItemClick = { onVideoInContext(it, QueueContext.ToView()) },
+        // 稍后再看与订阅流一致,按视频自身归属建队(合集 > 系列 > 动态 > UP 投稿)。
+        onToViewItemClick = onVideoClick,
         // 缓存一行是一个分 P,指名走 PartRequest,理由同缓存页(见 Offline 那个 entry)。
         onOfflineItemClick = { item ->
             container.partRequest.request(item.bvid, item.cid)
-            onVideoInContext(item.bvid, QueueContext.Offline)
+            onVideoInContext(item.bvid, QueueContext.Offline())
         },
         onOpenHistory = onOpenHistory,
         onOpenToView = onOpenToView,
@@ -3811,7 +3845,7 @@ private fun WhisperRoute(
 @Composable
 private fun OfflineRoute(
     container: AppContainer,
-    onPlay: (OfflineItem) -> Unit,
+    onPlay: (OfflineItem, QueueContext.Offline) -> Unit,
     onBack: () -> Unit,
 ) {
     val vm: OfflineViewModel = viewModel(
@@ -4089,8 +4123,8 @@ private val ToViewFabClearance = 88.dp
 @Composable
 private fun ToViewListRoute(
     container: AppContainer,
-    onVideoClick: (String, QueueContext) -> Unit,
-    onListen: (String, QueueContext) -> Unit,
+    onVideoClick: (String) -> Unit,
+    onListen: (String) -> Unit,
     onUpClick: (Long) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -4194,10 +4228,10 @@ private fun ToViewListRoute(
         ToViewScreen(
             state = state,
             onDelete = { vm.delete(it) },
-            onItemClick = { onVideoClick(it.bvid, QueueContext.ToView(state.asc)) },
+            onItemClick = { onVideoClick(it.bvid) },
             onRetry = vm::retry,
             onAscChanged = vm::setAsc,
-            onListenItem = { onListen(it.bvid, QueueContext.ToView(state.asc)) },
+            onListenItem = { onListen(it.bvid) },
             onUpClick = onUpClick,
             onRefresh = vm::refresh,
             searchQuery = searchQuery,
@@ -4394,7 +4428,7 @@ private fun NightModeHomeRoute(
     activeStatus: NightWindowStatus.Active?,
     hasVideoPage: Boolean,
     onPlayDraftQueue: (String?) -> Unit,
-    onVideoClick: (String, QueueContext) -> Unit,
+    onVideoClick: (bvid: String, upMid: Long) -> Unit,
     onOpenSpace: (Long) -> Unit,
     onOpenOffline: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -4413,9 +4447,8 @@ private fun NightModeHomeRoute(
     )
     val activeRules = activeStatus?.activeRules.orEmpty()
     val activeAllowedUps = activeStatus?.allowedUps.orEmpty()
-    val activeRuleName = activeRules.singleOrNull()?.name?.trim().orEmpty()
-    LaunchedEffect(activeAllowedUps, activeRuleName) {
-        vm.syncActiveContext(activeAllowedUps, activeRuleName)
+    LaunchedEffect(activeAllowedUps) {
+        vm.syncActiveContext(activeAllowedUps)
     }
     val state by vm.state.collectAsStateWithLifecycle()
     NightModeScreen(
@@ -4427,7 +4460,7 @@ private fun NightModeHomeRoute(
         onLoadMore = vm::loadMore,
         onRetry = vm::retry,
         onRefresh = vm::refresh,
-        onVideoClick = { item -> onVideoClick(item.bvid, vm.buildQueueContext(item)) },
+        onVideoClick = { item -> onVideoClick(item.bvid, item.up.mid) },
         onAddToView = vm::addToView,
         onClearToViewNotice = vm::clearToViewNotice,
         onOpenSpace = onOpenSpace,
@@ -4486,11 +4519,16 @@ private fun SpaceRoute(
         // 队列就是投稿栏眼前这份:排序与生效中的搜索词一起带上,页号按这条在列表里的位置算。
         onVideoClick = { item ->
             val index = state.archives.items.indexOf(item).coerceAtLeast(0)
+            val pageSize = if (state.archives.appliedKeyword.isNotBlank()) {
+                SpaceRepository.ARCHIVE_PAGE_SIZE
+            } else {
+                SpaceRepository.ARCHIVE_CURSOR_PAGE_SIZE
+            }
             onVideoClick(
                 item.bvid,
                 state.archives.queueContext(
                     mid = mid,
-                    page = index / SpaceRepository.ARCHIVE_PAGE_SIZE + 1,
+                    page = index / pageSize + 1,
                     upName = upName,
                 ),
             )

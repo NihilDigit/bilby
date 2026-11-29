@@ -4,23 +4,21 @@
 
 ---
 
-## 一、 同侪队列（Peer）与归属回退（Affiliation）模型
+## 一、 显式有限容器（Peer）与归属回退（Affiliation）模型
 
-队列的核心准则是**所见即所得**：只要用户是从一份同质列表点进某条视频，播放队列就是眼前这份列表本身（含当时的排序与筛选条件）；只有从异质聚合入口点入时，才退回视频自身的归属集合（`QueueContext.Affiliation`）。
+队列的核心准则是**区分显式有限容器与多 UP 浏览入口**：只有当用户进入的是明确编排或个人整理的有限容器（合集/系列、UP 主空间、收藏夹、离线缓存、手工自定义队列）时，播放队列才等于眼前这份列表本身（含当时的排序与筛选条件）；所有跨 UP 浏览入口或异质聚合入口（主页订阅流、定时白名单/专注界面、稍后再看、搜索、历史、站内链接、找相关）一律退回视频自身的归属集合（`QueueContext.Affiliation`）。
 
 ### 1. `QueueContext` 全部分支与底层 `QueueFeed`
 
 | 入口场景 | `QueueContext` | 底层 `QueueFeed` | 规范来源标签（`sourceLabel`，使用双空格 `MetaSeparator`） |
 |---|---|---|---|
 | 合集 / 系列目录页 | `Collection(mid, id, isSeason, name, page)` | `PagedFeed` | `合集  <标题>` / `系列  <标题>`（附 `QueueSource`，标题可点进目录页） |
-| 空间投稿栏（含排序与空间内搜索） | `UpArchive(mid, order, keyword, page, upName)` | `PagedFeed` | `<UP 名> 的投稿` / `<UP 名> 的投稿  最多播放` / `<UP 名> 的投稿  搜索「<词>」` |
+| 空间投稿栏（含排序与空间内搜索） | `UpArchive(mid, order, keyword, page, upName)` | `ArchiveCursorFeed`（最新）/ `ArchiveForwardCursorFeed`（最多播放）/ `PagedFeed`（搜索） | `<UP 名> 的投稿` / `<UP 名> 的投稿  最多播放` / `<UP 名> 的投稿  搜索「<词>」` |
 | 空间动态栏（UP 自发视频） | `UpDynamics(mid, pageOffset, upName)` | `DynamicVideoFeed` | `<UP 名> 的动态` |
-| 夜间模式（「全部」或指定白名单 UP） | `NightMode(ups, selectedMid, anchorPage)` | `NightMergeFeed`（全部）/ `PagedFeed`（单人） | `夜间模式  全部` / `夜间模式  <UP 名>` |
 | 收藏夹（含排序与夹内搜索） | `FavFolder(mediaId, title, page, order, keyword)` | `PagedFeed`（过滤失效与非 UGC 条目） | `收藏夹  <标题>` |
-| 稍后再看（支持正倒序） | `ToView(asc)` | `StaticFeed` | `稍后再看` |
-| 离线缓存列表（及离线自动回退） | `Offline` | `StaticFeed`（按 `bvid` 去重，不联网） | `离线缓存` |
+| 离线缓存列表（含合集/UP 主/搜索作用域及离线自动回退） | `Offline(seasonId, upMid, keyword)` | `StaticFeed`（按 `bvid` 去重，不联网） | `离线缓存` / `离线缓存  <合集名>` / `离线缓存  <UP 名>` / `离线缓存  「<词>」` |
 | 用户手工拼装 / 编辑脱钩队列 | `Custom(items)` | `StaticFeed` | `自定义队列` |
-| 订阅流、搜索、助理引用、历史、站内链接、找相关 | `Affiliation` | 按归属优先级解析（见下） | 命中的合集 / 系列 / 动态 / `<UP 名> 的投稿` |
+| 订阅流、定时白名单/专注界面、稍后再看、搜索、助理引用、历史、站内链接、找相关 | `Affiliation` | 按归属优先级解析（见下） | 命中的合集 / 系列 / 动态 / `<UP 名> 的投稿` |
 
 ### 2. `QueueContext.Custom` 的严格边界
 
@@ -28,13 +26,11 @@
 1. 用户通过菜单动作（「下一条播放」「加入播放队列」）在 `CustomQueueDraftStore` 中手工攒出的草稿队列；
 2. 播放过程中用户在完整队列面板对现有队列做了增删、移动或「清空其余」，由播放引擎调用 `detachToCustom` 与原来源脱钩（此时 `QueueState.detached == true`，可通过 `PlaybackCommand.ResetQueue` 重新按原 `QueueContext` 还原）。
 
-任何同侪列表（尤其是夜间模式「全部」视图）一律走各自的 `QueueFeed` 分页，**严禁截取前 N 条塞进 `QueueContext.Custom` 冒充静态自定义队列**。
+任何浏览列表或同侪列表一律走各自的 `QueueFeed` 分页或 `Affiliation`，**严禁截取前 N 条塞进 `QueueContext.Custom` 冒充静态自定义队列**。
 
-### 3. `NightMergeFeed`（夜间模式多 UP 归并队列）
+### 3. `Offline` 作用域与双端离线回退
 
-夜间模式选「全部」时，`NightMergeFeed`（`data/QueueFeed.kt`）为每位白名单 UP 维护独立页游标，按 `publishedAtEpochSeconds` 全局倒序归并：
-- `open(bvid)` 从第 1 页起并发拉取归并，定位到目标 `bvid` 后向后补足至少 `QUEUE_WINDOW`（10）条；`offsetOfFirst` 恒为 `0`，`total` 为各白名单 UP 投稿总数之和（全部读尽后收敛为实际加载条数）。
-- 播放或面板触底时通过 `loadAfter()` 继续按批（30 条）归并更早的投稿，无人工 100 条截断。
+离线缓存队列 `QueueContext.Offline(seasonId, upMid, keyword)` 仅读取本地 `OfflineStore` 中 `Completed` 条目（按创建时间倒序、按 `bvid` 去重），与离线页当前子视图（全部、合集、UP 主或页内搜索）严格一致；若筛选子集不含当前视频则安全回退到全部已完成缓存。Android 与桌面端共用 `LoadResolver` 离线探测：从离线缓存进入或无网时直接播放本地 `video.m4s` + 可选 `audio.m4s`；有网时在线评论与「先拉线上最新弹幕、失败回退本地弹幕」链路照常生效。
 
 ### 4. `Affiliation` 归属解析链
 
@@ -68,7 +64,7 @@
    - `StaticFeed`：`offsetOfFirst = 0`，`total = items.size`。
    - `PagedFeed`：打开时若落第 1 页则 `offsetOfFirst = 0`，深页以 `(firstPage - 1) * pageSize` 起算；向前 `loadBefore()` 时按**实际新增去重后的条数**递减偏移（抵消收藏夹过滤失效稿件带来的页长缩水），一旦抵达第 1 页立即归零。
    - `ArchiveCursorFeed`：已触达最新投稿端（`!hasNewer`）时 `offsetOfFirst = 0`（覆盖绝大多数新近投稿点击）；已触达最早投稿端（`!hasOlder`）且已知 `total` 时 `offsetOfFirst = total - loadedSize`；仅当停在超长投稿列表中间段且两端均未触底时暂置 `offsetOfFirst = null`（不谎报位置，只展示窗口与总数）。
-   - `DynamicVideoFeed` / `NightMergeFeed`：从顶部扫入命中时 `offsetOfFirst = 0`。
+   - `DynamicVideoFeed`：从顶部扫入命中时 `offsetOfFirst = 0`。
 2. **闭窗自洽收敛（`reconcileClosedWindow`）**：只要 `!hasBefore && !hasAfter && offsetOfFirst == 0`，`sourceTotal` 自动收敛为当前真实 `playlistSize`，保证过滤掉失效视频后末尾永远对齐 `N / N`。
 3. **四处队列界面统一读数（`QueuePositionText(queue)`，全部套用 `.tabular`）**：
    - `sourcePosition` 与 `sourceTotal` 均已知：显示精确 **`X / N`**。

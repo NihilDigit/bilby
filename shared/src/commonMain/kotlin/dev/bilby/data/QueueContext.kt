@@ -16,8 +16,8 @@ import kotlinx.serialization.json.Json
 sealed interface QueueContext {
 
     /**
-     * 列表本身是异质的:动态流、搜索、历史、站内跳转、分享链接。这些列表拿来当队列等于把无关的
-     * 内容灌进来,所以退到这条视频自己的归属:合集 → 系列 → UP 投稿里它前后的邻居。
+     * 列表本身是异质的或属于浏览入口:主页订阅流、定时白名单/专注界面、稍后再看、搜索、历史、
+     * 站内跳转、分享链接。这些入口退到这条视频自己的归属:合集 → 系列 → 动态视频 → UP 投稿邻居。
      */
     @Serializable
     data object Affiliation : QueueContext
@@ -56,15 +56,6 @@ sealed interface QueueContext {
         val upName: String = "",
     ) : QueueContext
 
-    /** 定时白名单的投稿列表:全部白名单按发布时间归并,或选定某一位白名单 UP 主。 */
-    @Serializable
-    data class NightMode(
-        val ups: List<WhitelistedUp>,
-        val selectedMid: Long? = null,
-        val anchorPage: Int = 1,
-        val ruleName: String = "",
-    ) : QueueContext
-
     /** 收藏夹内容,带着当时的排序与夹内搜索词,理由同 [UpArchive]。 */
     @Serializable
     data class FavFolder(
@@ -75,13 +66,16 @@ sealed interface QueueContext {
         val keyword: String = "",
     ) : QueueContext
 
-    /** @param asc 列表页当时的排序方向。队列按同一个方向排,下一条才是列表里的下一行。 */
+    /**
+     * 缓存列表。支持按缓存页当前子视图(合集、UP 主或页内搜索词)限定作用域;
+     * 默认全 0 与空串表示全部已完成缓存。本地有完整副本的视频在离线时也退到这里。
+     */
     @Serializable
-    data class ToView(val asc: Boolean = false) : QueueContext
-
-    /** 缓存列表。本地有完整副本的视频在离线时也退到这里,见 `AudioPlaybackService.openQueue`。 */
-    @Serializable
-    data object Offline : QueueContext
+    data class Offline(
+        val seasonId: Long = 0L,
+        val upMid: Long = 0L,
+        val keyword: String = "",
+    ) : QueueContext
 
     /** 用户手工拼出来的临时自定义队列,不从网络拉取或续取。 */
     @Serializable

@@ -140,7 +140,13 @@ internal class DesktopQueue(private val random: Random = Random.Default) {
 
         val targetIndex: Int
         if (existing >= 0) {
-            entries[existing] = item
+            val prev = entries[existing]
+            entries[existing] = prev.copy(
+                title = item.title.ifEmpty { prev.title },
+                upName = item.upName.ifEmpty { prev.upName },
+                coverUrl = item.coverUrl.ifEmpty { prev.coverUrl },
+                durationSeconds = item.durationSeconds.takeIf { it > 0L } ?: prev.durationSeconds,
+            )
             targetIndex = if (playNext) {
                 val curAfterRemove = if (existing < cur) cur - 1 else cur
                 val insertPos = (if (order == QueueOrder.Reverse) curAfterRemove else curAfterRemove + 1)
@@ -280,7 +286,7 @@ internal class DesktopQueue(private val random: Random = Random.Default) {
             !loadingAll &&
             order == QueueOrder.Reverse &&
             entries.isNotEmpty() &&
-            index == 0 &&
+            index in 0..1 &&
             hasBefore &&
             !errorBefore &&
             !loadingBefore
@@ -291,7 +297,8 @@ internal class DesktopQueue(private val random: Random = Random.Default) {
             !loadingAll &&
             order == QueueOrder.Forward &&
             entries.isNotEmpty() &&
-            index == entries.lastIndex &&
+            index in entries.indices &&
+            index >= entries.size - 2 &&
             hasAfter &&
             !errorAfter &&
             !loadingAfter

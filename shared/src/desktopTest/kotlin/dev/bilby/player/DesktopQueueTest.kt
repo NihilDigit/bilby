@@ -240,13 +240,59 @@ class DesktopQueueTest {
     }
 
     @Test
+    fun `enqueue preserves existing rich metadata when moving an existing item with blank fields`() {
+        val queue = DesktopQueue(Random(1))
+        val richA = QueueItem(
+            bvid = "A",
+            title = "完整标题 A",
+            upName = "作者甲",
+            coverUrl = "https://example.com/a.jpg",
+            durationSeconds = 321L,
+        )
+        val richB = QueueItem(
+            bvid = "B",
+            title = "完整标题 B",
+            upName = "作者乙",
+            coverUrl = "https://example.com/b.jpg",
+            durationSeconds = 123L,
+        )
+        queue.set(listOf(richA, richB, item("C")), 1) // current = B
+
+        // 传入残缺字段移动 A 到下一条，不得覆盖原有完整元数据
+        assertTrue(queue.enqueue(item("A"), playNext = true))
+        val movedA = queue[queue.indexOf("A")]
+        assertEquals("完整标题 A", movedA.title)
+        assertEquals("作者甲", movedA.upName)
+        assertEquals("https://example.com/a.jpg", movedA.coverUrl)
+        assertEquals(321L, movedA.durationSeconds)
+
+        // 传入非空字段时可补全原本空白的条目 C
+        assertTrue(
+            queue.enqueue(
+                QueueItem("C", title = "补全标题 C", upName = "作者丙", coverUrl = "https://example.com/c.jpg", durationSeconds = 99L),
+                playNext = false,
+            ),
+        )
+        val movedC = queue[queue.indexOf("C")]
+        assertEquals("补全标题 C", movedC.title)
+        assertEquals("作者丙", movedC.upName)
+        assertEquals("https://example.com/c.jpg", movedC.coverUrl)
+        assertEquals(99L, movedC.durationSeconds)
+    }
+
+    @Test
     fun `errorBefore and errorAfter latch halts auto-extend until explicit retry`() {
         val queue = DesktopQueue(Random(1))
-        queue.set(items("A", "B", "C", "D"), 2) // index = 2 (size - 2 in Forward)
+        queue.set(items("A", "B", "C", "D"), 1) // index = 1 (< size - 2 in Forward)
         queue.bindFeedMeta(offsetOfFirst = 0, total = 20, hasBefore = true, hasAfter = true)
 
-        // 距离末尾还差 1 条时不提前自动续取，真正播到最后一条才续取
+        // 距末尾还有 2 条以上时不提前续取
         assertFalse(queue.shouldAutoExtendAfter())
+        assertFalse(queue.shouldAutoExtendBefore())
+
+        // 距当前方向末端不足 2 条（index >= size - 2）即触发自动续取
+        queue.moveTo(2) // index = 2 (size - 2 in Forward)
+        assertTrue(queue.shouldAutoExtendAfter())
         assertFalse(queue.shouldAutoExtendBefore())
 
         queue.moveTo(3) // index = 3 (last item in Forward)
@@ -278,10 +324,12 @@ class DesktopQueueTest {
         queue.append(items("E", "F"), feedHasBefore = true, feedHasAfter = true, feedTotal = 20)
         assertFalse(queue.errorAfter)
 
-        // Reverse boundary check (only index == 0, the very first item)
+        // Reverse boundary check (index <= 1 triggers auto-extend before; index >= 2 does not)
         queue.order = QueueOrder.Reverse
+        queue.moveTo(2)
+        assertFalse(queue.shouldAutoExtendBefore()) // index = 2 > 1
         queue.moveTo(1)
-        assertFalse(queue.shouldAutoExtendBefore()) // index = 1 > 0
+        assertTrue(queue.shouldAutoExtendBefore()) // index = 1 <= 1
         queue.moveTo(0)
         assertTrue(queue.shouldAutoExtendBefore())
         queue.beginExtend(before = true)

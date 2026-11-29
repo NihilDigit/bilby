@@ -4,7 +4,6 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.bilby.api.BiliResult
-import dev.bilby.data.QueueContext
 import dev.bilby.data.SpaceArchiveOrder
 import dev.bilby.data.SpaceRepository
 import dev.bilby.data.SpaceVideoItem
@@ -70,14 +69,12 @@ class NightModeViewModel(
     val state: StateFlow<NightModeUiState> = _state.asStateFlow()
 
     private var userPinnedMid: Long? = null
-    private var activeRuleName: String = ""
     private var generation = 0L
     private var loadJob: Job? = null
     private var session: MergeSession? = null
     private var noticeId = 0L
 
-    fun syncActiveContext(ups: List<WhitelistedUp>, ruleName: String) {
-        activeRuleName = ruleName
+    fun syncActiveContext(ups: List<WhitelistedUp>) {
         onAllowedUpsChanged(ups)
     }
 
@@ -199,17 +196,6 @@ class NightModeViewModel(
 
     fun clearToViewNotice() {
         _state.update { it.copy(toViewNotice = null) }
-    }
-
-    fun buildQueueContext(clicked: NightVideoItem): QueueContext {
-        val current = _state.value
-        val ups = current.allowedUps.ifEmpty { listOf(clicked.up) }
-        return QueueContext.NightMode(
-            ups = ups,
-            selectedMid = current.selectedMid,
-            anchorPage = clicked.page,
-            ruleName = activeRuleName,
-        )
     }
 
     private fun onAllowedUpsChanged(ups: List<WhitelistedUp>) {

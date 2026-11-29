@@ -554,21 +554,9 @@ class NightModeTest {
     }
 
     @Test
-    fun `QueueContext NightMode decodes legacy JSON without ruleName and round-trips ruleName`() {
+    fun `legacy QueueContext NightMode JSON decodes as null for Affiliation fallback`() {
         val legacyJson = """{"type":"dev.bilby.data.QueueContext.NightMode","ups":[{"mid":101,"name":"Alpha"}],"selectedMid":101,"anchorPage":2}"""
-        val decodedLegacy = decodeQueueContext(legacyJson) as QueueContext.NightMode
-        assertEquals("", decodedLegacy.ruleName)
-        assertEquals(101L, decodedLegacy.selectedMid)
-        assertEquals(2, decodedLegacy.anchorPage)
-
-        val named = QueueContext.NightMode(
-            ups = listOf(WhitelistedUp(101L, "Alpha")),
-            selectedMid = null,
-            anchorPage = 1,
-            ruleName = "专注",
-        )
-        val roundTripped = decodeQueueContext(encodeQueueContext(named)) as QueueContext.NightMode
-        assertEquals("专注", roundTripped.ruleName)
+        assertNull(decodeQueueContext(legacyJson))
     }
 
     @Test
