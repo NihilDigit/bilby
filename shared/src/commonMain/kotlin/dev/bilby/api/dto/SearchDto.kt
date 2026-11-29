@@ -80,6 +80,8 @@ data class SearchSuggestDto(
 data class SearchArticleItemDto(
     /** cv 号。 */
     val id: Long = 0,
+    /** 作者 mid。专栏搜索接口不返回作者名，只返回 mid。 */
+    val mid: Long = 0,
     /** 带 `<em>` 高亮与 HTML 实体,同视频标题。 */
     val title: String = "",
     val desc: String = "",

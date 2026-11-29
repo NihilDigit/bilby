@@ -5,10 +5,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dev.bilby.data.ContentFilterPrefs
 import dev.bilby.data.SearchRepository
 import dev.bilby.ui.AdaptiveListContent
 import dev.bilby.ui.components.RefreshBox
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flowOf
 
 /**
  * 标签结果页的 ViewModel:一个关键词、一份 [NormalSearchController]。关键词是路由身份
@@ -21,8 +24,9 @@ import kotlinx.coroutines.flow.StateFlow
 class SearchResultViewModel(
     keyword: String,
     searchRepository: SearchRepository,
+    contentFilter: Flow<ContentFilterPrefs> = flowOf(ContentFilterPrefs()),
 ) : ViewModel() {
-    private val controller = NormalSearchController(viewModelScope, searchRepository)
+    private val controller = NormalSearchController(viewModelScope, searchRepository, contentFilter)
     val state: StateFlow<NormalSearchState> = controller.state
 
     init {

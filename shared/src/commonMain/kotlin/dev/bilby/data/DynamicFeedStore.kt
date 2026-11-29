@@ -50,12 +50,28 @@ class DynamicFeedStore(
     private val _other = MutableStateFlow<List<DynamicCard>>(emptyList())
     private val _status = MutableStateFlow(DynamicFeedStatus())
 
-    val home: Flow<List<FeedEntry>> = combine(_home, settings.excludedFeedMids) { items, excluded ->
-        items.filterNot { it.upMid in excluded }
+    val home: Flow<List<FeedEntry>> = combine(
+        _home,
+        settings.excludedFeedMids,
+        settings.contentFilterPrefs,
+    ) { items, excluded, filter ->
+        if (excluded.isEmpty() && !filter.hasKeywordFilters) {
+            items
+        } else {
+            items.filterNot { it.upMid in excluded || filter.matchesFeedEntry(it) }
+        }
     }
 
-    val other: Flow<List<DynamicCard>> = combine(_other, settings.excludedFeedMids) { cards, excluded ->
-        cards.filterNot { it.author.mid in excluded }
+    val other: Flow<List<DynamicCard>> = combine(
+        _other,
+        settings.excludedFeedMids,
+        settings.contentFilterPrefs,
+    ) { cards, excluded, filter ->
+        if (excluded.isEmpty() && !filter.hasKeywordFilters) {
+            cards
+        } else {
+            cards.filterNot { it.author.mid in excluded || filter.matchesDynamicCard(it) }
+        }
     }
 
     val status: StateFlow<DynamicFeedStatus> = _status.asStateFlow()

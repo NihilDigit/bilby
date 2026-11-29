@@ -557,6 +557,70 @@ class SettingsStore(private val store: DataStore<Preferences>) {
     }
 
     /**
+     * 搜索与关键词本地过滤偏好，与 [excludedFeedMids] 严格正交。
+     * 见 [ContentFilterPrefs]。
+     */
+    val contentFilterPrefs: Flow<ContentFilterPrefs> = store.data.map { p ->
+        decodeContentFilterPrefs(p[KEY_CONTENT_FILTER_JSON])
+    }
+
+    suspend fun addBlockedSearchUp(mid: Long, name: String) {
+        if (mid == 0L) return
+        val label = name.trim().ifBlank { mid.toString() }
+        store.edit { p ->
+            val current = decodeContentFilterPrefs(p[KEY_CONTENT_FILTER_JSON])
+            val nextUps = listOf(BlockedSearchUp(mid = mid, name = label)) +
+                current.blockedSearchUps.filterNot { it.mid == mid }
+            writeContentFilterPrefs(p, current.copy(blockedSearchUps = nextUps))
+        }
+    }
+
+    suspend fun removeBlockedSearchUp(mid: Long) {
+        store.edit { p ->
+            val current = decodeContentFilterPrefs(p[KEY_CONTENT_FILTER_JSON])
+            val nextUps = current.blockedSearchUps.filterNot { it.mid == mid }
+            writeContentFilterPrefs(p, current.copy(blockedSearchUps = nextUps))
+        }
+    }
+
+    suspend fun addBlockedKeyword(keyword: String) {
+        val trimmed = keyword.trim()
+        if (trimmed.isEmpty()) return
+        store.edit { p ->
+            val current = decodeContentFilterPrefs(p[KEY_CONTENT_FILTER_JSON])
+            val nextKeywords = listOf(trimmed) +
+                current.keywords.filterNot { it.equals(trimmed, ignoreCase = true) }
+            writeContentFilterPrefs(p, current.copy(keywords = nextKeywords))
+        }
+    }
+
+    suspend fun removeBlockedKeyword(keyword: String) {
+        val trimmed = keyword.trim()
+        if (trimmed.isEmpty()) return
+        store.edit { p ->
+            val current = decodeContentFilterPrefs(p[KEY_CONTENT_FILTER_JSON])
+            val nextKeywords = current.keywords.filterNot { it.equals(trimmed, ignoreCase = true) }
+            writeContentFilterPrefs(p, current.copy(keywords = nextKeywords))
+        }
+    }
+
+    suspend fun clearContentFilters() {
+        store.edit { p -> p.remove(KEY_CONTENT_FILTER_JSON) }
+    }
+
+    private fun writeContentFilterPrefs(
+        prefs: androidx.datastore.preferences.core.MutablePreferences,
+        value: ContentFilterPrefs,
+    ) {
+        val sanitized = value.sanitized()
+        if (sanitized.isEmpty) {
+            prefs.remove(KEY_CONTENT_FILTER_JSON)
+        } else {
+            prefs[KEY_CONTENT_FILTER_JSON] = encodeContentFilterPrefs(sanitized)
+        }
+    }
+
+    /**
      * 普通搜索的历史,最近的在前。
      *
      * **不设条数上限。** 上限曾是 5,后来是 20:要找的那个词常常是一两周前搜过的,早被挤了
@@ -888,6 +952,7 @@ class SettingsStore(private val store: DataStore<Preferences>) {
         private val KEY_DANMAKU_IN_PIP = booleanPreferencesKey("danmaku_in_pip")
         private val KEY_DANMAKU_FONT_SCALE = floatPreferencesKey("danmaku_font_scale")
         private val KEY_EXCLUDED_FEED_MIDS = stringSetPreferencesKey("excluded_feed_mids")
+        private val KEY_CONTENT_FILTER_JSON = stringPreferencesKey("content_filter_json")
 
         private val KEY_DANMAKUS_ARCHIVE = booleanPreferencesKey("danmakus_archive_enabled")
 
@@ -1322,6 +1387,19 @@ private val NightUpsJson = Json { ignoreUnknownKeys = true }
 private val NightUpsSerializer = ListSerializer(WhitelistedUpDto.serializer())
 private val ScheduleRulesJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 private val ScheduleRulesSerializer = ListSerializer(ScheduleRuleDto.serializer())
+private val ContentFilterJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+private fun encodeContentFilterPrefs(prefs: ContentFilterPrefs): String =
+    ContentFilterJson.encodeToString(ContentFilterPrefs.serializer(), prefs.sanitized())
+
+private fun decodeContentFilterPrefs(raw: String?): ContentFilterPrefs {
+    if (raw.isNullOrBlank()) return ContentFilterPrefs()
+    return runCatching {
+        ContentFilterJson.decodeFromString(ContentFilterPrefs.serializer(), raw).sanitized()
+    }.onFailure {
+        BiliLog.w("内容屏蔽规则解析失败: ${it.message}")
+    }.getOrDefault(ContentFilterPrefs())
+}
 
 private fun decodeNightUps(raw: String?): List<WhitelistedUp> {
     if (raw.isNullOrBlank()) return emptyList()
