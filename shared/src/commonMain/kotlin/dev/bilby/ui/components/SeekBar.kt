@@ -78,6 +78,7 @@ private val BubbleGap = 8.dp
  * 无障碍下限的一半。代价是控制条整体高出 24dp、画面被多盖住一条,换掉的是拖不中。
  */
 private val TouchHeight = Dimens.MinTouchTarget
+private val CompactTouchHeight = 32.dp
 
 /**
  * 播放进度条。手写而不是用 material3 的 `Slider`:`Slider` 的滑块是 20dp 见方的实心块,
@@ -111,6 +112,7 @@ fun SeekBar(
     speed: Float = 1f,
     segments: List<SeekBarSegment> = emptyList(),
     onTapSeek: ((Long) -> Unit)? = null,
+    compact: Boolean = false,
 ) {
     SeekBar(
         positionProvider = { position },
@@ -129,6 +131,7 @@ fun SeekBar(
         speed = speed,
         segments = segments,
         onTapSeek = onTapSeek,
+        compact = compact,
     )
 }
 
@@ -186,6 +189,8 @@ fun SeekBar(
      * 未提供时也直接调用 [onSeekTo] + [onSeekFinished] 而不触发 [onSeekStart]。
      */
     onTapSeek: ((Long) -> Unit)? = null,
+    /** 桌面小窗等极窄容器使用的紧凑触摸高度(32dp),普通内嵌与全屏维持 48dp。 */
+    compact: Boolean = false,
 ) {
     val reducedMotion = rememberReducedMotion()
     val windowVisible = LocalWindowVisible.current
@@ -263,7 +268,7 @@ fun SeekBar(
 
     Box(
         modifier = modifier
-            .heightIn(min = TouchHeight)
+            .heightIn(min = if (compact) CompactTouchHeight else TouchHeight)
             .onSizeChanged { widthPx = it.width }
             .then(if (duration > 0) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
             .pointerInput(duration) {

@@ -121,7 +121,10 @@ import dev.bilby.ui.theme.tabular
  */
 
 @Composable
-internal fun Modifier.playerControlBar(isFullscreen: Boolean): Modifier =
+internal fun Modifier.playerControlBar(
+    isFullscreen: Boolean,
+    compact: Boolean = false,
+): Modifier =
     fillMaxWidth()
         .background(
             Brush.verticalGradient(
@@ -134,8 +137,8 @@ internal fun Modifier.playerControlBar(isFullscreen: Boolean): Modifier =
         .padding(
             start = if (isFullscreen) Spacing.Comfortable else Spacing.Tight,
             end = if (isFullscreen) Spacing.Comfortable else Spacing.Tight,
-            top = Spacing.Comfortable,
-            bottom = Spacing.Tight,
+            top = if (compact) Spacing.Tight else Spacing.Comfortable,
+            bottom = if (compact) Spacing.Hair else Spacing.Tight,
         )
 
 @Composable
@@ -564,7 +567,67 @@ internal fun PlayerIconButton(
     iconSize: Dp = Dimens.IconInline,
     /** 是否显示半透明圆形底色容器；关闭时保留 48dp 触控热区与涟漪，减少画面遮挡。 */
     showBackground: Boolean = true,
+    /** 桌面小窗等紧凑形态使用 30dp 容器与 16dp 图标，避免大按钮遮挡小画面。 */
+    compact: Boolean = false,
 ) {
+    if (compact) {
+        val interactionSource = remember { MutableInteractionSource() }
+        val pressed by interactionSource.collectIsPressedAsState()
+        val hovered by interactionSource.collectIsHoveredAsState()
+        val corner by animateDpAsState(
+            targetValue = if (pressed && enabled) CompactIconButtonPressedCorner else CompactIconButtonSize / 2,
+            animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+            label = "compact-icon-btn-corner",
+        )
+        val baseContainer = when {
+            selected -> MaterialTheme.colorScheme.primaryContainer
+            !enabled && showBackground -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+            showBackground -> mediaControlContainer()
+            else -> Color.Transparent
+        }
+        val targetContainer = if (hovered && enabled && (!selected || !showBackground)) {
+            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f).compositeOver(baseContainer)
+        } else {
+            baseContainer
+        }
+        val containerColor by animateColorAsState(
+            targetValue = targetContainer,
+            animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+            label = "compact-icon-btn-bg",
+        )
+        val contentColor = when {
+            selected -> MaterialTheme.colorScheme.onPrimaryContainer
+            !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+            else -> MaterialTheme.colorScheme.onSurface
+        }
+        val shape = RoundedCornerShape(corner)
+        val resolvedIconSize = if (iconSize == Dimens.IconInline) CompactIconButtonIconSize else iconSize
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = modifier
+                .size(CompactIconButtonSize)
+                .clip(shape)
+                .background(containerColor)
+                .hoverable(interactionSource = interactionSource, enabled = enabled)
+                .clickable(
+                    enabled = enabled,
+                    interactionSource = interactionSource,
+                    indication = ripple(),
+                    role = Role.Button,
+                    onClick = onClick,
+                )
+                .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
+                .semantics { this.contentDescription = contentDescription },
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(resolvedIconSize),
+            )
+        }
+        return
+    }
     FilledTonalIconButton(
         onClick = onClick,
         enabled = enabled,
@@ -593,6 +656,10 @@ internal fun PlayerIconButton(
         Icon(icon, contentDescription = contentDescription, modifier = Modifier.size(iconSize))
     }
 }
+
+private val CompactIconButtonSize = 30.dp
+private val CompactIconButtonIconSize = 16.dp
+private val CompactIconButtonPressedCorner = 8.dp
 
 /**
  * 控制条上的一枚 chip:图标,可选地跟一段文字(当前倍速、当前清晰度)。容器是 M3E 的 XS 按钮
@@ -700,8 +767,11 @@ internal val MediaBorderlessTextShadow = Shadow(
 internal val ControlChipHeight = 32.dp
 
 private val VolumeSliderWidth = 76.dp
+private val VolumeSliderWidthCompact = 56.dp
 private val VolumeTrackStroke = 4.dp
+private val VolumeTrackStrokeCompact = 3.dp
 private val VolumeThumbRadius = 6.dp
+private val VolumeThumbRadiusCompact = 5.dp
 private const val VolumeWheelStep = 0.05f
 
 /**
@@ -711,12 +781,14 @@ private const val VolumeWheelStep = 0.05f
  * (含 Windows 触屏平板);Android 等无应用内软件音量的宿主由系统硬件音量键与右侧竖滑手势负责。
  *
  * @param surfaceTone 放在普通页面顶栏(如听视频界面)而非深色画面控制条上时传 true,容器取页面的 `surfaceContainerHigh`。
+ * @param compact 桌面小窗等紧凑形态使用更小容器高度、图标与滑杆宽度。
  */
 @Composable
 internal fun PlayerVolumeControl(
     modifier: Modifier = Modifier,
     surfaceTone: Boolean = false,
     showBackground: Boolean = true,
+    compact: Boolean = false,
 ) {
     val playback = LocalPlaybackHost.current
     if (!playback.hasSoftwareVolume) return
@@ -729,8 +801,23 @@ internal fun PlayerVolumeControl(
     val hovered by hoverSource.collectIsHoveredAsState()
     var dragging by remember { mutableStateOf(false) }
     val expanded = hovered || dragging
+    val chipHeight = if (compact) CompactVolumeChipHeight else ControlChipHeight
+    val minSlotWidth = when {
+        compact -> CompactIconButtonSize
+        surfaceTone -> ControlChipHeight
+        else -> 40.dp
+    }
+    val minSlotHeight = when {
+        compact -> CompactVolumeSlotHeight
+        surfaceTone -> ControlChipHeight
+        else -> Dimens.MinTouchTarget
+    }
+    val iconSize = if (compact) CompactIconButtonIconSize else 18.dp
+    val targetSliderWidth = if (compact) VolumeSliderWidthCompact else VolumeSliderWidth
+    val thumbRadiusDp = if (compact) VolumeThumbRadiusCompact else VolumeThumbRadius
+    val trackStrokeDp = if (compact) VolumeTrackStrokeCompact else VolumeTrackStroke
     val sliderWidth by animateDpAsState(
-        targetValue = if (expanded) VolumeSliderWidth else 0.dp,
+        targetValue = if (expanded) targetSliderWidth else 0.dp,
         animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "volume-slider-width",
     )
@@ -756,8 +843,8 @@ internal fun PlayerVolumeControl(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .requiredWidthIn(min = if (surfaceTone) ControlChipHeight else 40.dp)
-            .sizeIn(minHeight = if (surfaceTone) ControlChipHeight else Dimens.MinTouchTarget)
+            .requiredWidthIn(min = minSlotWidth)
+            .sizeIn(minHeight = minSlotHeight)
             .hoverable(hoverSource)
             .pointerInput(playback) {
                 awaitPointerEventScope {
@@ -779,7 +866,7 @@ internal fun PlayerVolumeControl(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-                .height(ControlChipHeight)
+                .height(chipHeight)
                 .clip(CircleShape)
                 .background(containerColor)
                 .then(
@@ -794,8 +881,8 @@ internal fun PlayerVolumeControl(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .widthIn(min = if (surfaceTone || expanded) ControlChipHeight else 40.dp)
-                        .height(ControlChipHeight)
+                        .widthIn(min = if (surfaceTone || expanded || compact) chipHeight else 40.dp)
+                        .height(chipHeight)
                         .clip(CircleShape)
                         .clickable(role = Role.Button) { playback.toggleSoftwareMute() }
                         .pointerHoverIcon(PointerIcon.Hand),
@@ -804,7 +891,7 @@ internal fun PlayerVolumeControl(
                         imageVector = icon,
                         contentDescription = description,
                         tint = contentColor,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(iconSize),
                     )
                 }
             }
@@ -813,8 +900,8 @@ internal fun PlayerVolumeControl(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .width(sliderWidth)
-                        .height(ControlChipHeight)
-                        .padding(end = Spacing.Cozy, start = Spacing.Hair / 2)
+                        .height(chipHeight)
+                        .padding(end = if (compact) Spacing.Tight else Spacing.Cozy, start = Spacing.Hair / 2)
                         .pointerHoverIcon(PointerIcon.Hand)
                         .pointerInput(playback) {
                             awaitEachGesture {
@@ -836,11 +923,11 @@ internal fun PlayerVolumeControl(
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val cy = size.height / 2f
-                        val radius = VolumeThumbRadius.toPx()
+                        val radius = thumbRadiusDp.toPx()
                         val startX = radius
                         val endX = (size.width - radius).coerceAtLeast(startX)
                         val thumbX = startX + (endX - startX) * effective.coerceIn(0f, 1f)
-                        val stroke = VolumeTrackStroke.toPx()
+                        val stroke = trackStrokeDp.toPx()
                         drawLine(
                             color = inactiveTrackColor,
                             start = Offset(startX, cy),
@@ -869,6 +956,9 @@ internal fun PlayerVolumeControl(
     }
 }
 
+private val CompactVolumeChipHeight = 28.dp
+private val CompactVolumeSlotHeight = 32.dp
+
 /**
  * 画面正中的播放键,**三种形态由同一块容器连续变过去**:
  *
@@ -886,8 +976,13 @@ internal fun CenterPlayButton(
     loading: Boolean,
     large: Boolean,
     onClick: () -> Unit,
+    compact: Boolean = false,
 ) {
-    val height = if (large) CenterButtonHeightLarge else CenterButtonHeight
+    val height = when {
+        compact -> CenterButtonHeightCompact
+        large -> CenterButtonHeightLarge
+        else -> CenterButtonHeight
+    }
     val playingShape = isPlaying && !loading
     val width by animateDpAsState(
         targetValue = if (playingShape) height * PlayingWidthRatio else height,
@@ -947,9 +1042,12 @@ internal fun ControlBarPlayButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     tooltipAnchorAbove: Boolean = true,
+    compact: Boolean = false,
 ) {
-    val height = ControlBarPlayHeight
-    val slotWidth = maxOf(Dimens.MinTouchTarget, height * ControlBarPlayingWidthRatio)
+    val height = if (compact) ControlBarPlayHeightCompact else ControlBarPlayHeight
+    val slotHeight = if (compact) ControlBarPlaySlotHeightCompact else Dimens.MinTouchTarget
+    val slotWidth = maxOf(slotHeight, height * ControlBarPlayingWidthRatio)
+    val iconSize = if (compact) ControlBarPlayIconSizeCompact else ControlBarPlayIconSize
     val interactionSource = remember { MutableInteractionSource() }
     val width by animateDpAsState(
         targetValue = if (isPlaying) height * ControlBarPlayingWidthRatio else height,
@@ -978,7 +1076,7 @@ internal fun ControlBarPlayButton(
         Box(
             contentAlignment = Alignment.Center,
             modifier = modifier
-                .size(width = slotWidth, height = Dimens.MinTouchTarget)
+                .size(width = slotWidth, height = slotHeight)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(
                     interactionSource = interactionSource,
@@ -1000,7 +1098,7 @@ internal fun ControlBarPlayButton(
                     Icon(
                         imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                         contentDescription = null,
-                        modifier = Modifier.size(ControlBarPlayIconSize),
+                        modifier = Modifier.size(iconSize),
                     )
                 }
             }
@@ -1016,7 +1114,10 @@ internal fun ControlBarPlayButton(
 }
 
 private val ControlBarPlayHeight = 36.dp
+private val ControlBarPlayHeightCompact = 28.dp
+private val ControlBarPlaySlotHeightCompact = 32.dp
 private val ControlBarPlayIconSize = 22.dp
+private val ControlBarPlayIconSizeCompact = 16.dp
 private const val ControlBarPlayingWidthRatio = 1.24f
 private const val ControlBarPlayingCornerRatio = 0.29f
 private val ControlBarSideHitWidth = 40.dp
@@ -1232,6 +1333,7 @@ private fun ControlBarSideIconButton(
 /**
  * 内嵌时 48dp(贴合最小触控热区):360dp 宽的屏上画面约 202dp 高,留白更从容;全屏 60dp。
  */
+private val CenterButtonHeightCompact = 36.dp
 private val CenterButtonHeight = 48.dp
 private val CenterButtonHeightLarge = 60.dp
 private const val PlayingWidthRatio = 1.15f
@@ -1266,9 +1368,14 @@ internal fun CenterControlCluster(
     selectedSlot: CenterSlotPosition? = null,
     onSelectSlot: ((CenterSlotPosition) -> Unit)? = null,
     scaleMultiplier: Float = 1f,
+    compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val baseHeight = (if (large) CenterButtonHeightLarge else CenterButtonHeight) * scaleMultiplier
+    val baseHeight = (when {
+        compact -> CenterButtonHeightCompact
+        large -> CenterButtonHeightLarge
+        else -> CenterButtonHeight
+    }) * scaleMultiplier
 
     fun isSlotVisible(slot: CenterSlotConfig): Boolean {
         if (previewMode) return true
@@ -1362,6 +1469,7 @@ internal fun CenterControlCluster(
                     isPlaying = isPlaying,
                     loading = loading,
                     large = large && scaleMultiplier >= 0.9f,
+                    compact = compact,
                     onClick = {
                         if (previewMode) {
                             onSelectSlot?.invoke(CenterSlotPosition.Center)
@@ -1379,12 +1487,24 @@ internal fun CenterControlCluster(
                     shape = CircleShape,
                     color = mediaControlContainer(),
                     contentColor = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(if (large) 56.dp else 44.dp),
+                    modifier = Modifier.size(
+                        when {
+                            compact -> 36.dp
+                            large -> 56.dp
+                            else -> 44.dp
+                        },
+                    ),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         LoadingIndicator(
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(if (large) 40.dp else 32.dp),
+                            modifier = Modifier.size(
+                                when {
+                                    compact -> 24.dp
+                                    large -> 40.dp
+                                    else -> 32.dp
+                                },
+                            ),
                         )
                     }
                 }

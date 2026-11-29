@@ -869,7 +869,7 @@ private fun LiveControlBar(
     var barWidth by remember { mutableStateOf(0.dp) }
     Box(
         Modifier
-            .playerControlBar(isFullscreen)
+            .playerControlBar(isFullscreen, compact = pip)
             .onSizeChanged { barWidth = with(density) { it.width.toDp() } },
     ) {
         val wide = largePlayer && barWidth >= Breakpoints.StackedControlBar
@@ -894,8 +894,14 @@ private fun LiveControlBar(
             // 取流中把图标换成转圈,而不是把图标置灰:置灰压在任意画面上要么看不出来,要么和
             // "这个功能不可用"撞在一起。发弹幕那个按钮是同一个做法。
             if (reloading) {
-                IconButton(onClick = {}, enabled = false) {
-                    LoadingSpinner(color = MaterialTheme.colorScheme.onSurface)
+                if (pip) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(30.dp)) {
+                        LoadingSpinner(size = 16.dp, color = MaterialTheme.colorScheme.onSurface)
+                    }
+                } else {
+                    IconButton(onClick = {}, enabled = false) {
+                        LoadingSpinner(color = MaterialTheme.colorScheme.onSurface)
+                    }
                 }
             } else {
                 val reloadLabel = stringResource(Res.string.live_refresh)
@@ -904,6 +910,7 @@ private fun LiveControlBar(
                         onClick = onReload,
                         icon = Icons.Filled.Refresh,
                         contentDescription = reloadLabel,
+                        compact = pip,
                     )
                 }
             }
@@ -912,13 +919,13 @@ private fun LiveControlBar(
             // 会在这一句到货的那一刻横着跳一下。
             if (!composing || roomy || pip) Text(
                 text = watched,
-                style = MaterialTheme.typography.labelMedium.tabular,
+                style = (if (pip) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium).tabular,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .then(if (showField) Modifier.widthIn(max = Breakpoints.StackedControlBar / 3) else Modifier.weight(1f))
-                    .padding(start = Spacing.Tight),
+                    .padding(start = if (pip) Spacing.Hair else Spacing.Tight),
             )
             if (pip) return@Row
             if (showField) {

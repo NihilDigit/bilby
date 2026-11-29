@@ -749,7 +749,7 @@ private fun PlayerControlBar(
      */
     pip: Boolean = false,
 ) {
-    val container = Modifier.playerControlBar(isFullscreen)
+    val container = Modifier.playerControlBar(isFullscreen, compact = pip)
     val density = LocalDensity.current
     var barWidth by remember { mutableStateOf(0.dp) }
     val isTouchLike = LocalPointerSource.current.isTouchLike
@@ -771,6 +771,7 @@ private fun PlayerControlBar(
             onSeekTo = onSeekTo,
             onSeekFinished = onSeekFinished,
             segments = segments,
+            compact = pip,
             modifier = modifier
                 // **全屏时让开系统返回手势的那一条。** 全屏横屏下进度条两端就是屏幕左右边缘,
                 // 从边缘起手往里拖进度会被系统读成返回。内嵌不让:那时两端离屏幕边缘本来就只有
@@ -805,17 +806,31 @@ private fun PlayerControlBar(
             if (danmakuFocusNonce > 0 && danmakuField != null) composing = true
         }
         if (pip) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.Hair),
+            ) {
                 if (!transportInCenter) {
-                    ControlBarPlayButton(isPlaying = playWhenReady, onClick = onTogglePlayPause)
+                    ControlBarPlayButton(
+                        isPlaying = playWhenReady,
+                        onClick = onTogglePlayPause,
+                        compact = true,
+                    )
                 }
                 BoundTimeLabel(
                     progress = progress,
                     isDuration = false,
-                    modifier = Modifier.padding(start = if (transportInCenter) Spacing.Tight else Spacing.Hair),
+                    compact = true,
+                    modifier = Modifier.padding(start = if (transportInCenter) Spacing.Hair else 0.dp),
                 )
                 seekBar(Modifier.weight(1f))
-                BoundTimeLabel(progress = progress, isDuration = true, secondary = true, modifier = Modifier.padding(end = Spacing.Tight))
+                BoundTimeLabel(
+                    progress = progress,
+                    isDuration = true,
+                    compact = true,
+                    secondary = true,
+                    modifier = Modifier.padding(end = Spacing.Hair),
+                )
             }
         } else if (!stacked) {
             val hasTimeItem = activeLayout.hasInBottomBar(PlayerControlId.TimeLabel)
@@ -1230,6 +1245,7 @@ private fun BoundSeekBar(
     onSeekTo: (Long) -> Unit,
     onSeekFinished: () -> Unit,
     segments: List<SeekBarSegment>,
+    compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     SeekBar(
@@ -1241,6 +1257,7 @@ private fun BoundSeekBar(
         modifier = modifier,
         bufferedPosition = progress.bufferedPositionMillis,
         segments = segments,
+        compact = compact,
     )
 }
 
@@ -1254,13 +1271,19 @@ private fun BoundTimeLabel(
     isDuration: Boolean,
     modifier: Modifier = Modifier,
     large: Boolean = false,
+    compact: Boolean = false,
     secondary: Boolean = false,
     prefix: String = "",
 ) {
     val millis = if (isDuration) progress.durationMillis else progress.displayPositionMillis
+    val textStyle = when {
+        large -> MaterialTheme.typography.labelLarge
+        compact -> MaterialTheme.typography.labelSmall
+        else -> MaterialTheme.typography.labelMedium
+    }.tabular
     Text(
         text = prefix + formatDurationMillis(millis),
-        style = (if (large) MaterialTheme.typography.labelLarge else MaterialTheme.typography.labelMedium).tabular,
+        style = textStyle,
         color = if (secondary) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
         maxLines = 1,
         modifier = modifier,

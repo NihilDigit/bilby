@@ -1591,9 +1591,12 @@ fun PlayerShell(
                 visible = controlsVisible,
                 enter = slideInVertically(spatialOffsetSpec) { -it / 2 } + fadeIn(effectsSpec),
                 exit = slideOutVertically(spatialOffsetSpec) { -it / 2 } + fadeOut(effectsSpec),
-                modifier = Modifier.align(Alignment.TopEnd).padding(Spacing.Hair).hoverable(controlsHover),
+                modifier = Modifier.align(Alignment.TopEnd).padding(Spacing.Tight).hoverable(controlsHover),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.Hair),
+                ) {
                     val pinLabel = stringResource(Res.string.player_pip_pin)
                     PlayerTooltip(pinLabel, anchorAbove = false) {
                         PlayerIconButton(
@@ -1601,11 +1604,17 @@ fun PlayerShell(
                             icon = Icons.Filled.PushPin,
                             contentDescription = pinLabel,
                             selected = pipWindow.pinned,
+                            compact = true,
                         )
                     }
                     val exitLabel = stringResource(Res.string.player_pip_exit)
                     PlayerTooltip(exitLabel, anchorAbove = false) {
-                        PlayerIconButton(onClick = pipWindow::exit, icon = Icons.Filled.OpenInFull, contentDescription = exitLabel)
+                        PlayerIconButton(
+                            onClick = pipWindow::exit,
+                            icon = Icons.Filled.OpenInFull,
+                            contentDescription = exitLabel,
+                            compact = true,
+                        )
                     }
                     val closeLabel = stringResource(Res.string.player_pip_close)
                     PlayerTooltip(closeLabel, anchorAbove = false) {
@@ -1616,6 +1625,7 @@ fun PlayerShell(
                             },
                             icon = Icons.Filled.Close,
                             contentDescription = closeLabel,
+                            compact = true,
                         )
                     }
                 }
@@ -1695,6 +1705,7 @@ fun PlayerShell(
                 isPlaying = playWhenReady,
                 loading = loadingVisible,
                 large = largePlayer && !pip,
+                compact = pipWindow != null,
                 showSideButtons = showCenterCluster,
                 canPrevious = scope.canPrevious,
                 canNext = scope.canNext,
