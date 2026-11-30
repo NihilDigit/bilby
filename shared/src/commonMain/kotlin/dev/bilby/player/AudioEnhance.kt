@@ -645,6 +645,7 @@ private class StftMultiChannelDenoiser {
         val hasFullMinWin = frameIdx >= minWinFrames
         val earlyColdStart = frameIdx < EARLY_WARMUP_FRAMES
         val earlyQuiet = earlyColdStart && frameRmsSq < EARLY_QUIET_RMS_SQ
+        val quietNoiseFrame = frameRmsSq < QUIET_NOISE_ADAPT_RMS_SQ
 
         for (k in 0 until BIN_COUNT) {
             val p = magSqAvg[k]
@@ -664,14 +665,23 @@ private class StftMultiChannelDenoiser {
             if (avgSpp > 0.99f && pSpp > 0.96f) pSpp = 0.96f
 
             val expectedNoise = (1f - pSpp) * p + pSpp * nPsd
-            nPsd = 0.92f * nPsd + 0.08f * expectedNoise
+            val noiseAlpha = when {
+                quietNoiseFrame && pSpp < 0.50f -> 0.18f
+                quietNoiseFrame -> 0.12f
+                pSpp < 0.25f -> 0.12f
+                else -> 0.08f
+            }
+            nPsd = (1f - noiseAlpha) * nPsd + noiseAlpha * expectedNoise
 
             val runningMin = if (hasFullMinWin) min(minCurr[k], minPrev[k]) else minCurr[k]
             val minAnchor = runningMin * BIAS_MIN
             if (minAnchor < nPsd) {
                 nPsd = 0.85f * nPsd + 0.15f * minAnchor
+            } else if (quietNoiseFrame && p > nPsd * 1.10f) {
+                // 停顿或纯底噪帧（<-22 dBFS）快速向上收敛，确保播放中途打开开关后约 0.5s 内即锁定真实底噪
+                nPsd = 0.88f * nPsd + 0.12f * p
             } else if (hasFullMinWin && minAnchor > nPsd * 1.15f) {
-                nPsd = 0.985f * nPsd + 0.015f * minAnchor
+                nPsd = 0.992f * nPsd + 0.008f * minAnchor
             }
             nPsd = nPsd.coerceIn(MIN_NOISE_PSD, MAX_NOISE_PSD)
             noisePsd[k] = nPsd
@@ -836,20 +846,21 @@ private class StftMultiChannelDenoiser {
         const val COLD_START_SEED_RMS_SQ = 1.6e-4 // -38 dBFS
         const val EARLY_WARMUP_FRAMES = 24
         const val EARLY_QUIET_RMS_SQ = 2.0e-3
+        const val QUIET_NOISE_ADAPT_RMS_SQ = 6.3e-3 // -22 dBFS: pause / steady background noise ceiling
 
         const val XI_H1 = 31.622776f // 15 dB
         const val GLR_FACTOR = 1f + XI_H1
         const val XI_RATIO = XI_H1 / (1f + XI_H1)
-        const val BIAS_MIN = 1.45f
+        const val BIAS_MIN = 1.60f
 
-        const val DD_ALPHA = 0.975f
-        const val SPECTRAL_FLOOR = 0.18f
-        const val LOW_OVER_SUB = 1.25f
-        const val MID_OVER_SUB = 1.00f
-        const val HIGH_OVER_SUB = 0.85f
+        const val DD_ALPHA = 0.96f
+        const val SPECTRAL_FLOOR = 0.06f
+        const val LOW_OVER_SUB = 1.90f
+        const val MID_OVER_SUB = 1.70f
+        const val HIGH_OVER_SUB = 1.50f
         const val GAIN_SPEECH_ATTACK = 0.78f
         const val GAIN_NOISE_ATTACK = 0.25f
-        const val GAIN_RELEASE = 0.25f
+        const val GAIN_RELEASE = 0.32f
 
         const val WHISTLE_START_HZ = 2100.0
         const val WHISTLE_FULL_HZ = 2500.0

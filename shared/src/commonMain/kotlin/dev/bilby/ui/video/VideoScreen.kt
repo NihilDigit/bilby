@@ -747,6 +747,8 @@ fun VideoScreen(
                 onSleepTimer = { mode -> active.send(PlaybackCommand.SetSleepTimer(mode)) },
                 onSleepTimerAdjust = { deltaMinutes -> active.send(PlaybackCommand.AdjustSleepTimer(deltaMinutes)) },
                 onAudioQualityChange = setAudioQuality,
+                audioEnhancePrefs = audioEnhancePrefs,
+                audioEnhanceEditor = audioEnhanceEditor,
                 // 退出听视频就是把这个壳关掉,**没有第二件事**。队列不动、播放不停、视频轨由上面
                 // 那个 LaunchedEffect 自己打开。页面此刻可能已经不是队列当前那一条了(听的时候
                 // 连播过去了),跟过去是 VideoRoute 的职责 —— 它盯着队列,不需要这里通知。

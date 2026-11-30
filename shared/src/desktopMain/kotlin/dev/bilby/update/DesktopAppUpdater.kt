@@ -693,7 +693,8 @@ class DesktopAppUpdater private constructor(
             val releases = GithubReleaseClient(
                 http = HttpClient(OkHttp),
                 userAgent = "Bilby/${AppBuild.versionName}",
-                latestReleaseUrl = System.getProperty(API_OVERRIDE_PROPERTY) ?: GithubReleaseClient.LATEST_RELEASE_URL,
+                latestReleaseUrls = System.getProperty(API_OVERRIDE_PROPERTY)?.let(::listOf)
+                    ?: GithubReleaseClient.LATEST_RELEASE_SOURCES,
             )
             return DesktopAppUpdater(
                 installation = exe?.let { Installation(it.parentFile, it) },

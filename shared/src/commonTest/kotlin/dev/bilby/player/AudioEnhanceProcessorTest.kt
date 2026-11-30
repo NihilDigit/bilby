@@ -422,6 +422,55 @@ class AudioEnhanceProcessorTest {
         }
     }
 
+    @Test
+    fun `mid-speech denoise toggle converges quickly and suppresses broadband hiss by over 12 dB`() {
+        val sr = 48_000
+        // 0.0..0.4s: active speech + -26 dBFS hiss (cold start lands directly on speech)
+        // 0.4..1.4s: pause with -26 dBFS hiss
+        // 1.4..1.9s: speech + -26 dBFS hiss
+        val frames = (sr * 1.9).toInt()
+        val rng = Random(2026)
+        val input = FloatArray(frames * 2)
+        for (i in 0 until frames) {
+            val t = i.toDouble() / sr
+            val hiss = (rng.nextDouble() * 2.0 - 1.0) * 0.085 // ~-26 dBFS RMS broadband hiss
+            val talking = i < (sr * 0.4).toInt() || i >= (sr * 1.4).toInt()
+            val speech = if (talking) {
+                0.24 * sin(2.0 * PI * 320.0 * t) + 0.16 * sin(2.0 * PI * 680.0 * t)
+            } else {
+                0.0
+            }
+            val s = (speech + hiss).toFloat()
+            input[i * 2] = s
+            input[i * 2 + 1] = s
+        }
+
+        val out = input.copyOf()
+        val engine = AudioEnhanceEngine().apply { configure(sr, channelCount = 2) }
+        engine.processInterleavedFloat32(
+            samples = out,
+            frameCount = frames,
+            volumeBoost = 1f,
+            normalization = AudioNormalizationMode.Off,
+            loudnessGainDb = 0.0,
+            denoise = true,
+        )
+
+        val rawHissRms = rmsOfFloat(input, startFrame = (sr * 0.9).toInt(), endFrame = (sr * 1.35).toInt(), channels = 2)
+        val cleanHissRms = rmsOfFloat(out, startFrame = (sr * 0.9).toInt(), endFrame = (sr * 1.35).toInt(), channels = 2)
+        assertTrue(
+            "Mid-speech toggle should suppress -26 dBFS pause hiss by >12 dB within 1s (raw=$rawHissRms clean=$cleanHissRms)",
+            cleanHissRms < rawHissRms * 0.25,
+        )
+
+        val rawSpeechRms = rmsOfFloat(input, startFrame = (sr * 1.5).toInt(), endFrame = (sr * 1.85).toInt(), channels = 2)
+        val cleanSpeechRms = rmsOfFloat(out, startFrame = (sr * 1.5).toInt(), endFrame = (sr * 1.85).toInt(), channels = 2)
+        assertTrue(
+            "Speech after noise convergence must stay clear (raw=$rawSpeechRms clean=$cleanSpeechRms)",
+            cleanSpeechRms > rawSpeechRms * 0.72,
+        )
+    }
+
     private fun toneAmplitude(
         samples: FloatArray,
         sampleRate: Int,

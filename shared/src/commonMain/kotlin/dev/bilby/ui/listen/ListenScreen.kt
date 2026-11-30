@@ -32,6 +32,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import dev.bilby.data.AudioEnhancePrefs
+import dev.bilby.data.AudioEnhancePrefsEditor
+import dev.bilby.data.AudioNormalizationMode
 import dev.bilby.ui.CaptionDragHeight
 import dev.bilby.ui.LocalWindowCaption
 import dev.bilby.ui.rememberCaptionSlot
@@ -585,6 +588,9 @@ fun ListenScreen(
     onSleepTimerAdjust: (Int) -> Unit,
     /** 倍速面板里的音质一段,见 [PlayerSettingsContent]。 */
     onAudioQualityChange: (Int) -> Unit = {},
+    /** 音频增强偏好（响度均衡与人声降噪），和视频页设置面板共用同一份状态。 */
+    audioEnhancePrefs: AudioEnhancePrefs = AudioEnhancePrefs(),
+    audioEnhanceEditor: AudioEnhancePrefsEditor? = null,
     /** 手动重试当前这条。退避耗尽之后由用户决定是再试还是按下一条跳过。 */
     onRetry: () -> Unit,
     onBack: () -> Unit,
@@ -825,14 +831,22 @@ fun ListenScreen(
                     }
                 }
             }
-            if (listenLayout.hasChip(ListenQuickChip.Quality) && audioOptions.size > 1) {
+            val hasAudioEnhance = audioEnhanceEditor != null
+            val showAudioButton = hasAudioEnhance || (listenLayout.hasChip(ListenQuickChip.Quality) && audioOptions.size > 1)
+            if (showAudioButton) {
                 val audioLabel = stringResource(Res.string.player_custom_ctrl_audio)
+                val audioEnhanceActive = audioEnhancePrefs.denoise ||
+                    audioEnhancePrefs.normalization != AudioNormalizationMode.Off
                 BilbyTooltip(text = audioLabel) {
                     IconButton(onClick = { audioSheetOpen = true }) {
                         Icon(
                             Icons.Filled.GraphicEq,
                             contentDescription = audioLabel,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (audioEnhanceActive) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                         )
                     }
                 }
@@ -1163,7 +1177,7 @@ fun ListenScreen(
         )
     }
 
-    if (audioSheetOpen && audioOptions.size > 1) {
+    if (audioSheetOpen && (audioOptions.size > 1 || audioEnhanceEditor != null)) {
         PaneSheet(
             onDismissRequest = { audioSheetOpen = false },
             title = stringResource(Res.string.player_custom_ctrl_audio),
@@ -1180,6 +1194,8 @@ fun ListenScreen(
                 audioOptions = audioOptions,
                 currentAudio = currentAudio,
                 onAudioChange = onAudioQualityChange,
+                audioEnhancePrefs = audioEnhancePrefs,
+                audioEnhanceEditor = audioEnhanceEditor,
                 only = PlayerSettingsSection.Audio,
             )
         }
@@ -2324,8 +2340,13 @@ private fun QueueSheetContent(
             color = headerSurfaceColor,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            AdaptiveContent(modifier = Modifier.fillMaxWidth(), maxWidth = Breakpoints.MediaWidth) {
-                Column(modifier = Modifier.fillMaxWidth()) {
+            // 仅限宽居中，绝不用带 fillMaxSize() 的 AdaptiveContent，否则宽屏 fillHeight=true 时
+            // 头部会吞掉整栏高度，把下方的 weight(1f) 队列列表压成 0 像素。
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                Column(modifier = Modifier.widthIn(max = Breakpoints.MediaWidth).fillMaxWidth()) {
                     if (inVerticalSheet && statusBarTopDp > 0.dp && clampedMerge > 0f) {
                         Spacer(modifier = Modifier.fillMaxWidth().height(statusBarTopDp * clampedMerge))
                     }

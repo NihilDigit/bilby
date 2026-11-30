@@ -211,6 +211,42 @@ jobs:
           # 加了桌面附件之后就撞上了。文件放在 dist 外面,免得被当成附件发出去。
           (cd dist && sha256sum *.apk *.msi *.zip | base64 -w0) > slsa-subjects.b64
 
+      # 检查更新的备用来源：GitHub API 匿名按出口 IP 限流（每小时 60 次）时，客户端回退读取
+      # releases/latest/download/release.json（见 GithubReleaseClient.LATEST_RELEASE_SOURCES）。
+      # 结构与 GitHub REST API 完全同形，包含所有附件大小、下载地址与 sha256 摘要。
+      - name: Release manifest for the update check
+        run: |
+          python3 - "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" dist <<'PY'
+          import hashlib, json, os, sys
+          repo, tag, folder = sys.argv[1:4]
+          def sha256(path):
+              h = hashlib.sha256()
+              with open(path, 'rb') as f:
+                  for chunk in iter(lambda: f.read(1 << 20), b''):
+                      h.update(chunk)
+              return h.hexdigest()
+          assets = [
+              {
+                  'name': name,
+                  'size': os.path.getsize(os.path.join(folder, name)),
+                  'browser_download_url': f'https://github.com/{repo}/releases/download/{tag}/{name}',
+                  'digest': 'sha256:' + sha256(os.path.join(folder, name)),
+              }
+              for name in sorted(os.listdir(folder))
+          ]
+          release = {
+              'tag_name': tag,
+              'html_url': f'https://github.com/{repo}/releases/tag/{tag}',
+              'body': '',
+              'draft': False,
+              'prerelease': False,
+              'assets': assets,
+          }
+          with open(os.path.join(folder, 'release.json'), 'w', encoding='utf-8') as f:
+              json.dump(release, f, ensure_ascii=False, indent=1)
+          PY
+          test -s dist/release.json
+
       # 把上面那个文件交给 provenance job,job 输出里只传一个句柄(见 generator 文档的
       # base64-subjects-as-file)。
       - name: Share SLSA subjects
