@@ -12,7 +12,12 @@ import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.Extractor
+import androidx.media3.extractor.ExtractorOutput
+import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.FlacStreamMetadata
+import androidx.media3.extractor.TrackOutput
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.FileDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -171,7 +176,11 @@ object PlayerFactory {
             .setEnableDecoderFallback(true)
 
     fun createMediaSource(videoUrl: String, audioUrl: String?): MediaSource =
-        mergedSource(ProgressiveMediaSource.Factory(httpDataSourceFactory()), videoUrl, audioUrl)
+        mergedSource(
+            ProgressiveMediaSource.Factory(httpDataSourceFactory(), flacSampleRateExtractorsFactory()),
+            videoUrl,
+            audioUrl,
+        )
 
     /**
      * 离线缓存的本地文件。**结构和网络那条完全一样** —— 同样是两条分离的流靠
@@ -183,7 +192,7 @@ object PlayerFactory {
      */
     fun createLocalMediaSource(videoPath: String, audioPath: String?): MediaSource =
         mergedSource(
-            ProgressiveMediaSource.Factory(FileDataSource.Factory()),
+            ProgressiveMediaSource.Factory(FileDataSource.Factory(), flacSampleRateExtractorsFactory()),
             Uri.fromFile(java.io.File(videoPath)).toString(),
             audioPath?.let { Uri.fromFile(java.io.File(it)).toString() },
         )
@@ -317,11 +326,69 @@ private class FlacInputSizeAudioRenderer(
  * 再接 STREAMINFO 本体 —— 所以本体从第 8 个字节开始,而 `FlacStreamMetadata` 要的偏移正是
  * "第一个字节(最小块长)的位置"。
  */
-private fun Format.flacMaxFrameSize(): Int? {
+private fun Format.flacMaxFrameSize(): Int? =
+    flacStreamMetadata()?.maxFrameSize?.takeIf { it > 0 }
+
+private fun Format.flacStreamMetadata(): FlacStreamMetadata? {
     if (sampleMimeType != MimeTypes.AUDIO_FLAC) return null
     val csd = initializationData.firstOrNull() ?: return null
     if (csd.size < FLAC_STREAM_INFO_OFFSET + FLAC_STREAM_INFO_SIZE) return null
-    return FlacStreamMetadata(csd, FLAC_STREAM_INFO_OFFSET).maxFrameSize.takeIf { it > 0 }
+    return FlacStreamMetadata(csd, FLAC_STREAM_INFO_OFFSET)
+}
+
+/**
+ * 分片 MP4（B 站 `.m4s`）里 `AudioSampleEntry` 的采样率字段是 16.16 定点，96 kHz 存不下会写成 0。
+ *
+ * 软解路径虽能在 `onOutputFormatChanged` 拿到解码器输出采样率，但 **Audio Offload 能力探测**
+ * 和 **USB 混音器采样率对齐（[UsbAudioMixerGuard]）** 都依赖上游 `Format.sampleRate`。
+ * 因此在 `TrackOutput.format` 处直接从 `dfLa` 的 `STREAMINFO` 补齐缺失的采样率与声道数，
+ * 其余格式原样透传。
+ */
+internal fun patchFlacFormatFromStreamInfo(format: Format): Format {
+    val meta = format.flacStreamMetadata() ?: return format
+    val needSampleRate = format.sampleRate <= 0 && meta.sampleRate > 0
+    val needChannels = format.channelCount <= 0 && meta.channels > 0
+    val needMaxInput = format.maxInputSize == Format.NO_VALUE && meta.maxFrameSize > 0
+    if (!needSampleRate && !needChannels && !needMaxInput) return format
+    return format.buildUpon().apply {
+        if (needSampleRate) setSampleRate(meta.sampleRate)
+        if (needChannels) setChannelCount(meta.channels)
+        if (needMaxInput) setMaxInputSize(meta.maxFrameSize)
+    }.build()
+}
+
+@UnstableApi
+private fun flacSampleRateExtractorsFactory(): ExtractorsFactory {
+    val delegate = DefaultExtractorsFactory()
+    return ExtractorsFactory {
+        delegate.createExtractors().map { FlacMetadataExtractor(it) }.toTypedArray()
+    }
+}
+
+@UnstableApi
+private class FlacMetadataExtractor(
+    private val delegate: Extractor,
+) : Extractor by delegate {
+    override fun init(output: ExtractorOutput) {
+        delegate.init(FlacMetadataExtractorOutput(output))
+    }
+}
+
+@UnstableApi
+private class FlacMetadataExtractorOutput(
+    private val delegate: ExtractorOutput,
+) : ExtractorOutput by delegate {
+    override fun track(id: Int, type: Int): TrackOutput =
+        FlacMetadataTrackOutput(delegate.track(id, type))
+}
+
+@UnstableApi
+private class FlacMetadataTrackOutput(
+    private val delegate: TrackOutput,
+) : TrackOutput by delegate {
+    override fun format(format: Format) {
+        delegate.format(patchFlacFormatFromStreamInfo(format))
+    }
 }
 
 /** `"fLaC"` 魔数 4 字节 + 元数据块头 4 字节。 */

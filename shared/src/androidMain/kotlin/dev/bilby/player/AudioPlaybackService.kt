@@ -7,13 +7,17 @@ import android.os.Bundle
 import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.MediaSession
@@ -31,6 +35,7 @@ import dev.bilby.getString
 import dev.bilby.getStringBlocking
 import dev.bilby.resources.*
 import dev.bilby.api.BiliResult
+import dev.bilby.data.AudioNormalizationMode
 import dev.bilby.data.CollectionKey
 import dev.bilby.data.CollectionPlaybackTarget
 import dev.bilby.data.CollectionProgressStore
@@ -136,6 +141,9 @@ class AudioPlaybackService : MediaSessionService() {
 
     private lateinit var player: ExoPlayer
     private val audioEnhanceProcessor = AudioEnhanceProcessor()
+    private lateinit var usbAudioMixerGuard: UsbAudioMixerGuard
+    private var audioNormalization: AudioNormalizationMode = AudioNormalizationMode.Off
+    private var audioDenoise: Boolean = false
     private lateinit var videoRepository: VideoRepository
 
     /** 只为了问"上次播到哪一 P" —— 那个字段只有 `x/player/wbi/v2` 有,而它归这个仓库。 */
@@ -353,6 +361,7 @@ class AudioPlaybackService : MediaSessionService() {
         )
 
         audioEnhanceProcessor.setVolumeBoost(_volumeBoost.value)
+        usbAudioMixerGuard = UsbAudioMixerGuard(this).also { it.start() }
         player = PlayerFactory.createPlayer(
             this,
             BilbyMediaSourceFactory(scope, ::resolveStream),
@@ -371,6 +380,17 @@ class AudioPlaybackService : MediaSessionService() {
             // 息屏后 CPU 会休眠,不持锁的话播到一半就断流。WAKE_MODE_NETWORK 连 WifiLock 一起管。
             setWakeMode(C.WAKE_MODE_NETWORK)
             addListener(PlayerListener())
+            addAnalyticsListener(object : AnalyticsListener {
+                override fun onAudioInputFormatChanged(
+                    eventTime: AnalyticsListener.EventTime,
+                    format: Format,
+                    decoderReuseEvaluation: DecoderReuseEvaluation?,
+                ) {
+                    if (format.sampleRate > 0) {
+                        usbAudioMixerGuard.updateTrackSampleRate(format.sampleRate)
+                    }
+                }
+            })
         }
 
         sleepTimer = SleepTimer(scope) { player.pause() }
@@ -395,7 +415,10 @@ class AudioPlaybackService : MediaSessionService() {
         }
         scope.launch {
             settings.audioEnhancePrefs.collect { prefs ->
+                audioNormalization = prefs.normalization
+                audioDenoise = prefs.denoise
                 audioEnhanceProcessor.setPreferences(prefs.normalization, prefs.denoise)
+                applyAudioOffloadPolicy()
             }
         }
 
@@ -425,6 +448,41 @@ class AudioPlaybackService : MediaSessionService() {
             sleepTimer.state.value.mode == SleepTimerMode.EndOfItem ||
             nightStopAtEnd ||
             neighbourPart(1) != null
+    }
+
+    /**
+     * 按当前是否处于听视频（关视频轨）、原速原调且无音频增强，动态切换 Media3 Audio Offload。
+     * 仅在目标模式与当前值不同时写回 `trackSelectionParameters`，避免与
+     * [PlayerListener.onTrackSelectionParametersChanged] 相互递归。
+     */
+    private fun applyAudioOffloadPolicy() {
+        if (!::player.isInitialized) return
+        val params = player.trackSelectionParameters
+        val videoDisabled = C.TRACK_TYPE_VIDEO in params.disabledTrackTypes
+        val playbackParams = player.playbackParameters
+        val enableOffload = shouldEnableAudioOffload(
+            videoDisabled = videoDisabled,
+            speed = playbackParams.speed,
+            pitch = playbackParams.pitch,
+            normalization = audioNormalization,
+            denoise = audioDenoise,
+            volumeBoost = _volumeBoost.value,
+        )
+        val desiredMode = if (enableOffload) {
+            TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+        } else {
+            TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+        }
+        if (params.audioOffloadPreferences.audioOffloadMode == desiredMode) return
+        player.trackSelectionParameters = params.buildUpon()
+            .setAudioOffloadPreferences(
+                TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                    .setAudioOffloadMode(desiredMode)
+                    .setIsGaplessSupportRequired(false)
+                    .setIsSpeedChangeSupportRequired(false)
+                    .build()
+            )
+            .build()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
@@ -463,6 +521,7 @@ class AudioPlaybackService : MediaSessionService() {
         scope.cancel()
         // 先放播放器,再放 session:指南示例给的就是这个顺序(background-playback
         // 「实现服务生命周期」),而 session 手上握着的正是这个播放器。
+        if (::usbAudioMixerGuard.isInitialized) usbAudioMixerGuard.release()
         player.release()
         session?.release()
         session = null
@@ -2525,8 +2584,14 @@ class AudioPlaybackService : MediaSessionService() {
          * 倍速变了。刻度自己带锚点(见 [PositionTick]),所以这一条要立刻发出去 —— 弹幕时钟
          * 正是靠新锚点才不会把新倍速追认到已经过去的那段时间上。
          */
-        override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) =
+        override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
             emitPositionTick()
+            applyAudioOffloadPolicy()
+        }
+
+        override fun onTrackSelectionParametersChanged(parameters: TrackSelectionParameters) {
+            applyAudioOffloadPolicy()
+        }
 
         /**
          * 队列换到了另一条。
@@ -3021,7 +3086,10 @@ class AudioPlaybackService : MediaSessionService() {
         fun setVolumeBoost(boost: Float) {
             val clamped = boost.coerceIn(1f, MAX_VOLUME_SCALE)
             _volumeBoost.value = clamped
-            runningService?.audioEnhanceProcessor?.setVolumeBoost(clamped)
+            runningService?.let { service ->
+                service.audioEnhanceProcessor.setVolumeBoost(clamped)
+                service.applyAudioOffloadPolicy()
+            }
         }
 
         /**
