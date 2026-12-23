@@ -24,13 +24,10 @@ import java.lang.foreign.ValueLayout.JAVA_SHORT_UNALIGNED
 import java.lang.invoke.MethodHandle
 import java.lang.invoke.MethodHandles
 import java.lang.invoke.MethodType
+import java.net.HttpURLConnection
 import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.Path
-import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
@@ -77,12 +74,6 @@ private class WindowsSmtcBridge(private val playback: DesktopPlaybackHost) {
     }
     private val coverExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "bilby-smtc-cover").apply { isDaemon = true }
-    }
-    private val httpClient: HttpClient by lazy {
-        HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(6))
-            .followRedirects(HttpClient.Redirect.NORMAL)
-            .build()
     }
 
     private var smtc: MemorySegment = MemorySegment.NULL
@@ -340,16 +331,34 @@ private class WindowsSmtcBridge(private val playback: DesktopPlaybackHost) {
             if (size <= 0L || size > MAX_COVER_BYTES) return null
             return Files.readAllBytes(localPath)
         }
-        val request = HttpRequest.newBuilder(URI.create(url))
-            .timeout(Duration.ofSeconds(8))
-            .header("Referer", BILI_REFERER)
-            .header("User-Agent", BILI_USER_AGENT)
-            .GET()
-            .build()
-        val response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray())
-        if (response.statusCode() !in 200..299) return null
-        val body = response.body()
-        body.takeIf { it.isNotEmpty() && it.size <= MAX_COVER_BYTES }
+        val conn = (URI.create(url).toURL().openConnection() as HttpURLConnection).apply {
+            connectTimeout = 6_000
+            readTimeout = 8_000
+            instanceFollowRedirects = true
+            requestMethod = "GET"
+            setRequestProperty("Referer", BILI_REFERER)
+            setRequestProperty("User-Agent", BILI_USER_AGENT)
+        }
+        try {
+            if (conn.responseCode !in 200..299) return null
+            val contentLength = conn.contentLengthLong
+            if (contentLength > MAX_COVER_BYTES) return null
+            conn.inputStream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_COVER_BYTES) return null
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray().takeIf { it.isNotEmpty() }
+            }
+        } finally {
+            conn.disconnect()
+        }
     }.onFailure {
         BiliLog.w("SMTC 封面下载失败: $url", it)
     }.getOrNull()
