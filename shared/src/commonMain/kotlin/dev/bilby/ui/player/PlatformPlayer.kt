@@ -42,6 +42,16 @@ interface PipWindow {
 
     fun setPinned(pinned: Boolean)
 
+    /** 小窗整体不透明度(0.25f..1f)。快照状态。 */
+    val opacity: Float get() = 1f
+
+    fun setOpacity(opacity: Float) {}
+
+    /** 小窗是否处于鼠标穿透锁定态:置顶播放但点击、滚轮与悬停全部穿透给底层应用。快照状态。 */
+    val clickThrough: Boolean get() = false
+
+    fun setClickThrough(enabled: Boolean) {}
+
     /** 回到原来的窗口。不在小窗里时什么也不做。 */
     fun exit()
 

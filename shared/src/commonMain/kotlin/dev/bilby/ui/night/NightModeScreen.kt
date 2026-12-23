@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DownloadForOffline
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
@@ -65,6 +66,7 @@ import dev.bilby.data.formatMinuteOfDay
 import dev.bilby.data.formatNightRange
 import dev.bilby.parseDurationSeconds
 import dev.bilby.resources.Res
+import dev.bilby.resources.history_title
 import dev.bilby.resources.menu_item_actions
 import dev.bilby.resources.night_mode_all_ups
 import dev.bilby.resources.night_mode_empty_ups
@@ -168,6 +170,7 @@ fun NightModeScreen(
     onAddToView: (NightVideoItem) -> Unit,
     onClearToViewNotice: () -> Unit,
     onOpenSpace: (Long) -> Unit,
+    onOpenHistory: () -> Unit,
     onOpenOffline: () -> Unit,
     onOpenSettings: () -> Unit,
     onTempExit: () -> Unit,
@@ -217,6 +220,12 @@ fun NightModeScreen(
                 refreshing = state.refreshing,
                 onRefresh = onRefresh.takeIf { state.allowedUps.isNotEmpty() },
                 actions = {
+                    val historyLabel = stringResource(Res.string.history_title)
+                    BilbyTooltip(text = historyLabel) {
+                        IconButton(onClick = onOpenHistory) {
+                            Icon(Icons.Outlined.History, contentDescription = historyLabel)
+                        }
+                    }
                     val offlineLabel = stringResource(Res.string.offline_title)
                     BilbyTooltip(text = offlineLabel) {
                         IconButton(onClick = onOpenOffline) {

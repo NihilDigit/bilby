@@ -12,9 +12,21 @@ import com.sun.jna.platform.win32.WinUser
 import dev.bilby.ui.player.DesktopPip
 import dev.bilby.ui.player.PipEdge
 import java.awt.Dimension
-import java.awt.MouseInfo
-import java.awt.Point
-import java.awt.Rectangle
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
+import java.lang.foreign.Arena
+import java.lang.foreign.FunctionDescriptor
+import java.lang.foreign.Linker
+import java.lang.foreign.MemorySegment
+import java.lang.foreign.SymbolLookup
+import java.lang.foreign.ValueLayout.ADDRESS
+import java.lang.foreign.ValueLayout.JAVA_BYTE
+import java.lang.foreign.ValueLayout.JAVA_INT
+import java.lang.foreign.ValueLayout.JAVA_SHORT
+import java.lang.invoke.MethodHandle
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import javax.swing.SwingUtilities
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -51,7 +63,28 @@ internal class WindowsPip(
     private var pinnedState by mutableStateOf(true)
     override val pinned: Boolean get() = pinnedState
 
+    private var opacityState by mutableStateOf(1f)
+    override val opacity: Float get() = opacityState
+
+    private var clickThroughState by mutableStateOf(false)
+    override val clickThrough: Boolean get() = clickThroughState
+
     private var saved: Saved? = null
+    private var basePipExStyle: Int = 0
+    @Volatile
+    private var clickThroughArmedAtMs: Long = 0L
+    private val altMonitorSession = AtomicLong(0L)
+
+    init {
+        // 用户通过任务栏图标或 Alt+Tab 主动激活 Bilby 时,自动解除鼠标穿透,避免无法点回窗口。
+        window.addWindowListener(object : WindowAdapter() {
+            override fun windowActivated(e: WindowEvent?) {
+                if (active && clickThroughState && System.currentTimeMillis() - clickThroughArmedAtMs > 300L) {
+                    setClickThrough(false)
+                }
+            }
+        })
+    }
 
     private class Saved(
         val style: Int,
@@ -61,14 +94,12 @@ internal class WindowsPip(
         val fullscreen: Boolean,
     )
 
-    private var moveFromPointer: Point? = null
-    private var moveFromWindow: Point? = null
-
     /** 这一次小窗的画面比例(宽 / 高),改大小时锁住它。 */
     private var ratio = DefaultAspect
-    private var resizeEdge: PipEdge? = null
-    private var resizeFromPointer: Point? = null
-    private var resizeFromBounds: Rectangle? = null
+    private val dragSession = AtomicLong(0L)
+    private val dragExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "bilby-pip-drag").apply { isDaemon = true }
+    }
 
     override fun enter(aspect: Float?) {
         if (saved != null) return
@@ -88,8 +119,9 @@ internal class WindowsPip(
 
         // 尺寸下限由 [resize] 自己按比例管,AWT 这一道只要别比它大。
         window.minimumSize = Dimension(1, 1)
+        basePipExStyle = exStyle and EdgeStyles.inv()
         user32.SetWindowLong(hwnd, WinUser.GWL_STYLE, style and (WinUser.WS_CAPTION or WinUser.WS_THICKFRAME).inv())
-        user32.SetWindowLong(hwnd, WinUser.GWL_EXSTYLE, exStyle and EdgeStyles.inv())
+        user32.SetWindowLong(hwnd, WinUser.GWL_EXSTYLE, basePipExStyle)
 
         // 长边 480dp,短边按画面比例;比例未知或离谱时按 16:9。放在当前显示器工作区的右下角,
         // 让开任务栏,离边 16dp。
@@ -111,10 +143,15 @@ internal class WindowsPip(
             user32.SetWindowPos(hwnd, null, right - margin - w, bottom - margin - h, w, h, RepositionFlags)
         }
         window.isAlwaysOnTop = pinned
+        clickThroughState = false
         active = true
+        applyWindowEffects(transparentOverride = false)
     }
 
     override fun exit() {
+        dragSession.incrementAndGet()
+        altMonitorSession.incrementAndGet()
+        clickThroughState = false
         val state = saved ?: return
         saved = null
         active = false
@@ -137,69 +174,203 @@ internal class WindowsPip(
         if (active) window.isAlwaysOnTop = pinned
     }
 
+    override fun setOpacity(opacity: Float) {
+        opacityState = opacity.coerceIn(MinOpacity, 1f)
+        if (active) applyWindowEffects(transparentOverride = clickThroughState)
+    }
+
+    override fun setClickThrough(enabled: Boolean) {
+        if (!active) {
+            clickThroughState = false
+            return
+        }
+        if (clickThroughState == enabled) return
+        clickThroughState = enabled
+        if (enabled) {
+            clickThroughArmedAtMs = System.currentTimeMillis()
+            // 穿透模式下保持置顶,避免切去别的窗口后小窗被盖住。
+            if (!pinnedState) {
+                pinnedState = true
+                window.isAlwaysOnTop = true
+            }
+            applyWindowEffects(transparentOverride = true)
+            startAltOverrideMonitor()
+        } else {
+            altMonitorSession.incrementAndGet()
+            applyWindowEffects(transparentOverride = false)
+        }
+    }
+
+    private fun applyWindowEffects(transparentOverride: Boolean) {
+        val handle = window.windowHandle
+        if (handle == 0L) return
+        val hwnd = hwnd()
+        val user32 = User32.INSTANCE
+        val needsLayered = transparentOverride || opacityState < 0.999f
+        var ex = basePipExStyle
+        if (needsLayered) ex = ex or WS_EX_LAYERED
+        if (transparentOverride) ex = ex or WS_EX_TRANSPARENT
+        user32.SetWindowLong(hwnd, WinUser.GWL_EXSTYLE, ex)
+        if (needsLayered) {
+            val alpha = (opacityState * 255f).roundToInt().coerceIn(MinAlphaByte, 255).toByte()
+            NativePip?.let { native ->
+                runCatching {
+                    native.setLayeredWindowAttributes.invokeExact(
+                        MemorySegment.ofAddress(handle),
+                        0,
+                        alpha,
+                        LWA_ALPHA,
+                    ) as Int
+                }
+            }
+        }
+    }
+
     /**
-     * 拖动按指针在屏幕上的位置算,不按 Compose 给的位移:窗口跟着指针走,指针相对窗口几乎
-     * 不动,按窗口内坐标算出来的位移每一帧都接近零,窗口会一顿一顿地跟不上。
+     * 穿透态下轻量监听 Alt 键:按住 Alt 临时暂停鼠标穿透(方便随时拖小窗或点右侧解锁键),
+     * 松开 Alt 自动恢复穿透;退出小窗或解锁后立即停止轮询。
+     */
+    private fun startAltOverrideMonitor() {
+        val native = NativePip ?: return
+        val session = altMonitorSession.incrementAndGet()
+        dragExecutor.execute {
+            var altHeld = false
+            while (active && clickThroughState && altMonitorSession.get() == session) {
+                val nowAlt = isKeyDown(native, VK_MENU)
+                if (nowAlt != altHeld) {
+                    altHeld = nowAlt
+                    SwingUtilities.invokeLater {
+                        if (active && clickThroughState && altMonitorSession.get() == session) {
+                            applyWindowEffects(transparentOverride = !nowAlt)
+                        }
+                    }
+                }
+                Thread.sleep(ALT_POLL_MS)
+            }
+        }
+    }
+
+    /**
+     * 拖动与缩放均由原生 Win32 全局指针循环(`GetCursorPos` + `GetAsyncKeyState` + `SetWindowPos`)
+     * 直接在物理像素坐标系下驱动:
+     * - 完全不依赖 Compose 逐帧事件与 6dp 边缘捕获,鼠标甩出窗口或触发重排也不会断手;
+     * - 绕过 AWT 逻辑坐标换算与 Swing 重绘锁,移动与缩放均可高频跟手且零抖动。
      */
     override fun startMove() {
-        moveFromPointer = MouseInfo.getPointerInfo()?.location
-        moveFromWindow = window.location
+        if (!active) return
+        val handle = window.windowHandle
+        val native = NativePip ?: return
+        if (handle == 0L) return
+        val session = dragSession.incrementAndGet()
+        val hwnd = MemorySegment.ofAddress(handle)
+        val startPos = readCursorPos(native) ?: return
+        val startRect = readWindowRect(native, hwnd) ?: return
+        val primaryVk = if (isMouseButtonSwapped(native)) VK_RBUTTON else VK_LBUTTON
+
+        dragExecutor.execute {
+            var lastX = startRect.left
+            var lastY = startRect.top
+            while (active && dragSession.get() == session && isKeyDown(native, primaryVk)) {
+                val cur = readCursorPos(native) ?: break
+                val nextX = startRect.left + (cur.x - startPos.x)
+                val nextY = startRect.top + (cur.y - startPos.y)
+                if (nextX != lastX || nextY != lastY) {
+                    native.setWindowPos.invokeExact(
+                        hwnd,
+                        MemorySegment.NULL,
+                        nextX,
+                        nextY,
+                        0,
+                        0,
+                        MoveFlags,
+                    ) as Int
+                    lastX = nextX
+                    lastY = nextY
+                }
+                Thread.sleep(MOVE_POLL_MS)
+            }
+        }
     }
 
-    override fun move() {
-        val fromPointer = moveFromPointer ?: return
-        val fromWindow = moveFromWindow ?: return
-        val pointer = MouseInfo.getPointerInfo()?.location ?: return
-        window.setLocation(fromWindow.x + pointer.x - fromPointer.x, fromWindow.y + pointer.y - fromPointer.y)
-    }
+    override fun move() = Unit
 
     override fun startResize(edge: PipEdge) {
-        resizeEdge = edge
-        resizeFromPointer = MouseInfo.getPointerInfo()?.location
-        resizeFromBounds = window.bounds
+        if (!active) return
+        val handle = window.windowHandle
+        val native = NativePip ?: return
+        if (handle == 0L) return
+        val session = dragSession.incrementAndGet()
+        val hwnd = MemorySegment.ofAddress(handle)
+        val startPos = readCursorPos(native) ?: return
+        val startRect = readWindowRect(native, hwnd) ?: return
+        val primaryVk = if (isMouseButtonSwapped(native)) VK_RBUTTON else VK_LBUTTON
+        val scale = window.graphicsConfiguration.defaultTransform.scaleX.toFloat().coerceAtLeast(1f)
+        val monitor = WinUser.MONITORINFO()
+        User32.INSTANCE.GetMonitorInfo(User32.INSTANCE.MonitorFromWindow(hwnd(), WinUser.MONITOR_DEFAULTTONEAREST), monitor)
+        val screenW = (monitor.rcWork.right - monitor.rcWork.left).coerceAtLeast(320).toFloat()
+        val screenH = (monitor.rcWork.bottom - monitor.rcWork.top).coerceAtLeast(240).toFloat()
+        val currentRatio = ratio
+        val minLongSidePx = PipMinLongSide * scale
+        val minWidth = if (currentRatio >= 1f) minLongSidePx else minLongSidePx * currentRatio
+        val maxWidth = minOf(screenW, screenH * currentRatio).coerceAtLeast(minWidth)
+        val fromW = (startRect.right - startRect.left).toFloat()
+        val fromH = (startRect.bottom - startRect.top).toFloat()
+
+        dragExecutor.execute {
+            var lastX = startRect.left
+            var lastY = startRect.top
+            var lastW = startRect.right - startRect.left
+            var lastH = startRect.bottom - startRect.top
+            while (active && dragSession.get() == session && isKeyDown(native, primaryVk)) {
+                val cur = readCursorPos(native) ?: break
+                val dx = (cur.x - startPos.x).toFloat()
+                val dy = (cur.y - startPos.y).toFloat()
+
+                val widthFromX = fromW + edge.horizontal * dx
+                val widthFromY = (fromH + edge.vertical * dy) * currentRatio
+                val wanted = when {
+                    edge.vertical == 0 -> widthFromX
+                    edge.horizontal == 0 -> widthFromY
+                    abs(widthFromX - fromW) >= abs(widthFromY - fromW) -> widthFromX
+                    else -> widthFromY
+                }
+                val w = wanted.coerceIn(minWidth, maxWidth)
+                val h = w / currentRatio
+
+                val x = when (edge.horizontal) {
+                    -1 -> startRect.right - w
+                    0 -> startRect.left + (fromW - w) / 2f
+                    else -> startRect.left.toFloat()
+                }.roundToInt()
+                val y = when (edge.vertical) {
+                    -1 -> startRect.bottom - h
+                    0 -> startRect.top + (fromH - h) / 2f
+                    else -> startRect.top.toFloat()
+                }.roundToInt()
+                val iw = w.roundToInt()
+                val ih = h.roundToInt()
+
+                if (x != lastX || y != lastY || iw != lastW || ih != lastH) {
+                    native.setWindowPos.invokeExact(
+                        hwnd,
+                        MemorySegment.NULL,
+                        x,
+                        y,
+                        iw,
+                        ih,
+                        ResizeFlags,
+                    ) as Int
+                    lastX = x
+                    lastY = y
+                    lastW = iw
+                    lastH = ih
+                }
+                Thread.sleep(RESIZE_POLL_MS)
+            }
+        }
     }
 
-    /**
-     * 按指针走过的距离算新宽度,高度跟着比例走,对边(对角)不动;拖上下边时左右对称地收放。
-     * 角上横竖两个方向各折算出一个宽度,取变化大的那个,手往哪边拉得多就听哪边的。
-     *
-     * 坐标全用 AWT 的逻辑坐标(窗口边界与 MouseInfo 同一套),不混用物理像素。
-     */
-    override fun resize() {
-        val edge = resizeEdge ?: return
-        val fromPointer = resizeFromPointer ?: return
-        val from = resizeFromBounds ?: return
-        val pointer = MouseInfo.getPointerInfo()?.location ?: return
-        val dx = pointer.x - fromPointer.x
-        val dy = pointer.y - fromPointer.y
-
-        val widthFromX = from.width + edge.horizontal * dx.toFloat()
-        val widthFromY = (from.height + edge.vertical * dy) * ratio
-        val wanted = when {
-            edge.vertical == 0 -> widthFromX
-            edge.horizontal == 0 -> widthFromY
-            abs(widthFromX - from.width) >= abs(widthFromY - from.width) -> widthFromX
-            else -> widthFromY
-        }
-        val screen = window.graphicsConfiguration.bounds
-        // 长边不短于 240、不长过所在显示器;两条换算成宽度再夹。
-        val minWidth = if (ratio >= 1f) PipMinLongSide else PipMinLongSide * ratio
-        val maxWidth = minOf(screen.width.toFloat(), screen.height * ratio)
-        val width = wanted.coerceIn(minWidth, maxWidth.coerceAtLeast(minWidth))
-        val height = width / ratio
-
-        val x = when (edge.horizontal) {
-            -1 -> from.x + from.width - width
-            0 -> from.x + (from.width - width) / 2
-            else -> from.x.toFloat()
-        }
-        val y = when (edge.vertical) {
-            -1 -> from.y + from.height - height
-            0 -> from.y + (from.height - height) / 2
-            else -> from.y.toFloat()
-        }
-        window.setBounds(x.roundToInt(), y.roundToInt(), width.roundToInt(), height.roundToInt())
-    }
+    override fun resize() = Unit
 
     private fun hwnd() = HWND(Pointer(window.windowHandle))
 
@@ -212,5 +383,87 @@ internal class WindowsPip(
         const val MaxAspect = 2.39f
 
         const val RepositionFlags = WinUser.SWP_NOZORDER or WinUser.SWP_NOACTIVATE or WinUser.SWP_FRAMECHANGED
+        const val MoveFlags = WinUser.SWP_NOSIZE or WinUser.SWP_NOZORDER or WinUser.SWP_NOACTIVATE
+        const val ResizeFlags = WinUser.SWP_NOZORDER or WinUser.SWP_NOACTIVATE
+        const val WS_EX_TRANSPARENT = 0x00000020
+        const val WS_EX_LAYERED = 0x00080000
+        const val LWA_ALPHA = 0x00000002
+        const val MinOpacity = 0.25f
+        const val MinAlphaByte = 64
+        const val VK_LBUTTON = 0x01
+        const val VK_RBUTTON = 0x02
+        const val VK_MENU = 0x12
+        const val SM_SWAPBUTTON = 23
+        const val MOVE_POLL_MS = 4L
+        const val RESIZE_POLL_MS = 6L
+        const val ALT_POLL_MS = 40L
+
+        private data class IntPoint(val x: Int, val y: Int)
+        private data class IntRect(val left: Int, val top: Int, val right: Int, val bottom: Int)
+
+        private class NativePipHandles(
+            val getCursorPos: MethodHandle,
+            val getWindowRect: MethodHandle,
+            val setWindowPos: MethodHandle,
+            val getAsyncKeyState: MethodHandle,
+            val getSystemMetrics: MethodHandle,
+            val setLayeredWindowAttributes: MethodHandle,
+        )
+
+        private val NativePip: NativePipHandles? by lazy {
+            runCatching {
+                val linker = Linker.nativeLinker()
+                val user32 = SymbolLookup.libraryLookup("user32", Arena.global())
+                NativePipHandles(
+                    getCursorPos = linker.downcallHandle(
+                        user32.find("GetCursorPos").orElseThrow(),
+                        FunctionDescriptor.of(JAVA_INT, ADDRESS),
+                    ),
+                    getWindowRect = linker.downcallHandle(
+                        user32.find("GetWindowRect").orElseThrow(),
+                        FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS),
+                    ),
+                    setWindowPos = linker.downcallHandle(
+                        user32.find("SetWindowPos").orElseThrow(),
+                        FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT),
+                    ),
+                    getAsyncKeyState = linker.downcallHandle(
+                        user32.find("GetAsyncKeyState").orElseThrow(),
+                        FunctionDescriptor.of(JAVA_SHORT, JAVA_INT),
+                    ),
+                    getSystemMetrics = linker.downcallHandle(
+                        user32.find("GetSystemMetrics").orElseThrow(),
+                        FunctionDescriptor.of(JAVA_INT, JAVA_INT),
+                    ),
+                    setLayeredWindowAttributes = linker.downcallHandle(
+                        user32.find("SetLayeredWindowAttributes").orElseThrow(),
+                        FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_BYTE, JAVA_INT),
+                    ),
+                )
+            }.getOrNull()
+        }
+
+        private fun readCursorPos(native: NativePipHandles): IntPoint? = Arena.ofConfined().use { local ->
+            val pt = local.allocate(8L, 4L)
+            if ((native.getCursorPos.invokeExact(pt) as Int) == 0) return null
+            IntPoint(pt.get(JAVA_INT, 0L), pt.get(JAVA_INT, 4L))
+        }
+
+        private fun readWindowRect(native: NativePipHandles, hwnd: MemorySegment): IntRect? = Arena.ofConfined().use { local ->
+            val rc = local.allocate(16L, 4L)
+            if ((native.getWindowRect.invokeExact(hwnd, rc) as Int) == 0) return null
+            IntRect(
+                left = rc.get(JAVA_INT, 0L),
+                top = rc.get(JAVA_INT, 4L),
+                right = rc.get(JAVA_INT, 8L),
+                bottom = rc.get(JAVA_INT, 12L),
+            )
+        }
+
+        private fun isKeyDown(native: NativePipHandles, vk: Int): Boolean =
+            ((native.getAsyncKeyState.invokeExact(vk) as Short).toInt() and 0x8000) != 0
+
+        private fun isMouseButtonSwapped(native: NativePipHandles): Boolean =
+            (native.getSystemMetrics.invokeExact(SM_SWAPBUTTON) as Int) != 0
     }
 }

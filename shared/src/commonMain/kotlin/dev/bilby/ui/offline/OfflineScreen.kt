@@ -1,5 +1,8 @@
 package dev.bilby.ui.offline
 
+import androidx.compose.foundation.text.selection.SelectionContainer
+import dev.bilby.ui.components.LocalPointerSource
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
@@ -141,6 +144,7 @@ import dev.bilby.ui.theme.Dimens
 import dev.bilby.ui.theme.FixedColors
 import dev.bilby.ui.theme.Spacing
 import dev.bilby.ui.theme.interactiveCard
+import dev.bilby.ui.theme.noHoverCombinedClickable
 import dev.bilby.ui.theme.rememberReducedMotion
 import dev.bilby.ui.theme.tabular
 import kotlin.math.roundToInt
@@ -1115,13 +1119,17 @@ private fun OfflineSubViewHeaderCard(
                     color = colorScheme.onSurfaceVariant,
                     maxLines = 1,
                 )
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMediumEmphasized,
-                    color = colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val pointerSelectsTitle = !LocalPointerSource.current.isTouchLike
+                val headerTitle: @Composable () -> Unit = {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMediumEmphasized,
+                        color = colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (pointerSelectsTitle) SelectionContainer(content = headerTitle) else headerTitle()
                 Text(
                     text = meta,
                     style = MaterialTheme.typography.labelMedium.tabular,
@@ -1245,9 +1253,8 @@ private fun OfflineCollectionGridCard(
                 .interactiveCard(
                     shape = shapes.largeIncreased,
                     baseColor = colorScheme.surfaceContainer,
-                    hoverColor = lerp(colorScheme.surfaceContainer, colorScheme.surfaceContainerHigh, 0.6f),
                 )
-                .combinedClickable(
+                .noHoverCombinedClickable(
                     role = Role.Button,
                     onClick = onClick,
                     onLongClick = openMenu,
@@ -1324,9 +1331,8 @@ private fun OfflineCollectionRow(
                 .interactiveCard(
                     shape = MaterialTheme.shapes.large,
                     baseColor = Color.Transparent,
-                    hoverColor = colorScheme.surfaceContainer,
                 )
-                .combinedClickable(
+                .noHoverCombinedClickable(
                     role = Role.Button,
                     onClick = onClick,
                     onLongClick = openMenu,
@@ -1404,9 +1410,8 @@ private fun OfflineUpCard(
                 .interactiveCard(
                     shape = MaterialTheme.shapes.large,
                     baseColor = colorScheme.surfaceContainer,
-                    hoverColor = lerp(colorScheme.surfaceContainer, colorScheme.surfaceContainerHigh, 0.6f),
                 )
-                .combinedClickable(
+                .noHoverCombinedClickable(
                     role = Role.Button,
                     onClick = onClick,
                     onLongClick = openMenu,
@@ -1614,9 +1619,8 @@ private fun OfflineTransferCard(
         .interactiveCard(
             shape = MaterialTheme.shapes.large,
             baseColor = if (isSelected) colorScheme.secondaryContainer else colorScheme.surfaceContainerLow,
-            hoverColor = if (isSelected) colorScheme.secondaryContainer else colorScheme.surfaceContainer,
         )
-        .combinedClickable(
+        .noHoverCombinedClickable(
             role = Role.Button,
             onClick = onCardClick,
             onLongClick = onCardLongClick,

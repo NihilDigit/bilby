@@ -107,6 +107,7 @@ import dev.bilby.ui.theme.Breakpoints
 import dev.bilby.ui.theme.Dimens
 import dev.bilby.ui.theme.Spacing
 import dev.bilby.ui.theme.interactiveCard
+import dev.bilby.ui.theme.noHoverCombinedClickable
 import dev.bilby.ui.theme.tabular
 import java.time.Instant
 import java.time.ZoneId
@@ -810,9 +811,8 @@ private fun UserResultRow(user: SearchUser, onClick: () -> Unit) {
                 .interactiveCard(
                     shape = MaterialTheme.shapes.large,
                     baseColor = Color.Transparent,
-                    hoverColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 )
-                .combinedClickable(
+                .noHoverCombinedClickable(
                     role = Role.Button,
                     onClick = onClick,
                     onLongClick = openMenu,

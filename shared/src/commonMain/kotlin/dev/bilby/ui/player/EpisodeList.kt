@@ -203,7 +203,7 @@ fun QueuePositionText(queue: QueueState): String? {
  * 统一队列来源胶囊:独占一行展示来源名称、`X / N` 真实已加载位置徽章与边界加载/可点箭头。
  *
  * - 视觉形态:`CircleShape`、`surfaceContainerHigh` 静息底色,高至少 `36.dp`,外层保底 `48.dp` 触控热区;
- * - 可点态叠加 [interactiveCard](悬停升至 `surfaceContainerHighest`,按下轻缩)与右箭头,
+ * - 可点态叠加 [interactiveCard](按下轻缩)与右箭头,
  *   不可点态(如详情页同 UP 兜底队列)隐藏右箭头。
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -242,7 +242,6 @@ fun QueueSourceCapsule(
                 .interactiveCard(
                     shape = CircleShape,
                     baseColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    hoverColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     enableScale = true,
                 )
                 .indication(interactionSource = interactionSource, indication = ripple())

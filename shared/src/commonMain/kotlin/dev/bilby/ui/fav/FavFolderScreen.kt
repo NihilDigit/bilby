@@ -1,5 +1,8 @@
 package dev.bilby.ui.fav
 
+import androidx.compose.foundation.text.selection.SelectionContainer
+import dev.bilby.ui.components.LocalPointerSource
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -501,11 +504,15 @@ private fun FolderHeader(
                     .padding(horizontal = Spacing.Comfortable, vertical = Spacing.Cozy),
                 verticalArrangement = Arrangement.spacedBy(Spacing.Tight),
             ) {
-                Text(
-                    text = intro,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                val pointerSelectsText = !LocalPointerSource.current.isTouchLike
+                val introText: @Composable () -> Unit = {
+                    Text(
+                        text = intro,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (pointerSelectsText) SelectionContainer(content = introText) else introText()
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,

@@ -105,6 +105,7 @@ import dev.bilby.stringResource
 import dev.bilby.ui.theme.Dimens
 import dev.bilby.ui.theme.Spacing
 import dev.bilby.ui.theme.interactiveCard
+import dev.bilby.ui.theme.noHoverClickable
 import dev.bilby.ui.theme.tabular
 import kotlinx.coroutines.launch
 
@@ -940,9 +941,8 @@ private fun ArticleLinkCard(card: ArticleBlock.LinkCard, onLinkClick: (String) -
                         .interactiveCard(
                             shape = MaterialTheme.shapes.medium,
                             baseColor = MaterialTheme.colorScheme.surfaceContainer,
-                            hoverColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         )
-                        .clickable(role = Role.Button) { onLinkClick(card.destinationUrl) }
+                        .noHoverClickable(role = Role.Button) { onLinkClick(card.destinationUrl) }
                 } else {
                     Modifier
                 },

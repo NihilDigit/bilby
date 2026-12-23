@@ -204,6 +204,8 @@ import dev.bilby.ui.theme.Dimens
 import dev.bilby.ui.theme.FixedColors
 import dev.bilby.ui.theme.Spacing
 import dev.bilby.ui.theme.interactiveCard
+import dev.bilby.ui.theme.noHoverClickable
+import dev.bilby.ui.theme.noHoverCombinedClickable
 import dev.bilby.ui.theme.tabular
 import dev.bilby.ui.windowDragArea
 import java.time.Instant
@@ -1564,29 +1566,41 @@ private fun SpaceHeader(
                         )
                     },
                 ) { openMenu ->
+                    val pointerSelectsName = !LocalPointerSource.current.isTouchLike
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(Spacing.Tight),
                         modifier = Modifier
                             .clip(MaterialTheme.shapes.extraSmall)
-                            .semantics {
-                                onLongClick(label = nameMenuLabel) {
-                                    openMenu()
-                                    true
-                                }
-                            }
-                            .pointerInput(openMenu) {
-                                detectTapGestures(onLongPress = { openMenu() })
-                            },
+                            .then(
+                                if (pointerSelectsName) {
+                                    Modifier
+                                } else {
+                                    Modifier
+                                        .semantics {
+                                            onLongClick(label = nameMenuLabel) {
+                                                openMenu()
+                                                true
+                                            }
+                                        }
+                                        .pointerInput(openMenu) {
+                                            detectTapGestures(onLongPress = { openMenu() })
+                                        }
+                                },
+                            ),
                     ) {
-                        Text(
-                            text = profile.name,
-                            style = MaterialTheme.typography.headlineSmallEmphasized,
-                            color = colorScheme.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
+                        val nameNode: @Composable () -> Unit = {
+                            Text(
+                                text = profile.name,
+                                style = MaterialTheme.typography.headlineSmallEmphasized,
+                                color = colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Box(modifier = Modifier.weight(1f, fill = false)) {
+                            if (pointerSelectsName) SelectionContainer(content = nameNode) else nameNode()
+                        }
                         LevelBadge(
                             level = profile.level,
                             senior = false,
@@ -1612,7 +1626,7 @@ private fun SpaceHeader(
                 val signText = profile.sign.trim()
                 val copyBioLabel = stringResource(Res.string.action_copy_bio)
                 val selectTextLabel = stringResource(Res.string.action_select_text)
-                val pointerSelectsBio = bioExpanded && !LocalPointerSource.current.isTouchLike
+                val pointerSelectsBio = !LocalPointerSource.current.isTouchLike
 
                 ContextMenuBox(
                     onClick = if (pointerSelectsBio) null else ({ bioExpanded = !bioExpanded }),
@@ -1830,9 +1844,8 @@ private fun SpaceLiveRoomCard(
             .interactiveCard(
                 shape = MaterialTheme.shapes.large,
                 baseColor = colorScheme.primaryContainer,
-                hoverColor = lerp(colorScheme.primaryContainer, colorScheme.primary, 0.14f),
             )
-            .clickable(role = Role.Button, onClick = onClick)
+            .noHoverClickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = Spacing.Cozy, vertical = Spacing.Cozy),
     ) {
         Surface(
@@ -2152,9 +2165,8 @@ private fun CollectionFolderCard(
                 .interactiveCard(
                     shape = shapes.largeIncreased,
                     baseColor = colorScheme.surfaceContainer,
-                    hoverColor = lerp(colorScheme.surfaceContainer, colorScheme.surfaceContainerHigh, 0.6f),
                 )
-                .combinedClickable(
+                .noHoverCombinedClickable(
                     role = Role.Button,
                     onClick = onClick,
                     onLongClick = openMenu,

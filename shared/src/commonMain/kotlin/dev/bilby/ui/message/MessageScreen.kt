@@ -3,6 +3,7 @@ package dev.bilby.ui.message
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ListItemDefaults
@@ -53,6 +55,7 @@ import dev.bilby.ui.components.Avatar
 import dev.bilby.ui.components.touchOnlyPaging
 import dev.bilby.ui.components.BilbyTopBar
 import dev.bilby.ui.components.BiliRichText
+import dev.bilby.ui.components.LocalPointerSource
 import dev.bilby.ui.components.PagedColumn
 import dev.bilby.ui.components.PersonRowSkeleton
 import dev.bilby.ui.components.RefreshBox
@@ -576,32 +579,40 @@ private fun SysNoticeList(
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SysNoticeRow(notice: SysNotice, onOpenUri: (String) -> Unit) {
+    val pointerSelectsText = !LocalPointerSource.current.isTouchLike
     SegmentedListItem(
         shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
         colors = ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         verticalAlignment = Alignment.Top,
         supportingContent = {
-            BiliRichText(
-                spans = notice.content,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                onLinkClick = onOpenUri,
-                // 系统通知的正文里没有 @。
-                onMentionClick = {},
-            )
+            val body: @Composable () -> Unit = {
+                BiliRichText(
+                    spans = notice.content,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    onLinkClick = onOpenUri,
+                    // 系统通知的正文里没有 @。
+                    onMentionClick = {},
+                )
+            }
+            if (pointerSelectsText) SelectionContainer(content = body) else body()
         },
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = Spacing.Tight, vertical = Spacing.Hair / 2),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = notice.title,
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            val titleNode: @Composable () -> Unit = {
+                Text(
+                    text = notice.title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(modifier = Modifier.weight(1f)) {
+                if (pointerSelectsText) SelectionContainer(content = titleNode) else titleNode()
+            }
             // 系统通知给的是拼好的时间字符串,不是时间戳,所以这里不折成"3 小时前"。
             Text(
                 text = notice.timeText,

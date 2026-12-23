@@ -1,5 +1,8 @@
 package dev.bilby.ui.player
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -48,6 +51,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.OpenInFull
+import androidx.compose.material.icons.filled.Opacity
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -61,6 +65,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -430,9 +436,30 @@ fun PlayerShell(
     activeSubtitles: Boolean = false,
 ) {
     val pipWindow = rememberPipWindow().takeIf { pip }
+    val pipClickThrough = pipWindow?.clickThrough == true
+    val effectiveLocked = locked || pipClickThrough
+    var pipOpacityOpen by remember(pipWindow) { mutableStateOf(false) }
+    var pipLockNoticeNonce by remember(pipWindow) { mutableIntStateOf(0) }
+    var pipLockNoticeVisible by remember(pipWindow) { mutableStateOf(false) }
+    LaunchedEffect(pipLockNoticeNonce, pipClickThrough) {
+        if (pipLockNoticeNonce == 0 || !pipClickThrough) {
+            pipLockNoticeVisible = false
+            return@LaunchedEffect
+        }
+        pipLockNoticeVisible = true
+        delay(2600)
+        pipLockNoticeVisible = false
+    }
     // 在小窗里离开了这一页(键盘返回、队列播完退页)时,窗口不能留在右下角那一小块里。
     // 正常出小窗时 key 变成 null,这里对旧的那个再调一次 exit,它已经不在小窗里,什么也不做。
-    DisposableEffect(pipWindow) { onDispose { pipWindow?.exit() } }
+    // 退出小窗时同步解除小窗锁,避免回到主窗口后界面仍处于锁定态。
+    DisposableEffect(pipWindow) {
+        onDispose {
+            pipWindow?.setClickThrough(false)
+            pipWindow?.exit()
+            if (pipWindow != null && locked) onLockedChange(false)
+        }
+    }
     // 组件动效走 spring,不走转场那套 tween。easing-and-duration 页的注:"In the expressive
     // update, components and motion now use the motion physics system, which uses springs.
     // Products should migrate to the new system." 位移用 spatial,透明度用 effects ——
@@ -826,13 +853,13 @@ fun PlayerShell(
             // 光标离开播放器就立即收起,不等计时:两栏布局里光标移去右栏读评论时,控件没有理由
             // 在画面上再挂 3 秒。暂停时照旧常驻,理由同自动隐藏。菜单开着时不收:菜单是弹出层,
             // 光标移进菜单对这个 Box 来说也是一次离开。
-            .pointerInput(locked, speedController) {
+            .pointerInput(effectiveLocked, speedController) {
                 awaitPointerEventScope {
                     var lastMousePos: Offset? = null
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         val firstChange = event.changes.firstOrNull()
-                        if (locked || speedController?.active == true || firstChange?.type != PointerType.Mouse) continue
+                        if (effectiveLocked || speedController?.active == true || firstChange?.type != PointerType.Mouse) continue
                         when (event.type) {
                             PointerEventType.Move -> {
                                 if (firstChange.position == lastMousePos) continue
@@ -1015,8 +1042,8 @@ fun PlayerShell(
                 }
                 // 用鼠标看、控件收起且在播放时,光标跟着藏起来,不留一个箭头钉在画面上。
                 .playerCursor(hidden = !pointerSource.isTouchLike && !controlsVisible && isPlaying && speedController?.active != true)
-                .pointerInput(player, locked, gestures, pipWindow, speedController) {
-                    if (locked) {
+                .pointerInput(player, effectiveLocked, gestures, pipWindow, speedController) {
+                    if (effectiveLocked) {
                         // 锁上时只留"点一下把解锁按钮唤出来",其余手势一概不接。
                         detectTapGestures(onTap = { controlsVisible = !controlsVisible })
                         return@pointerInput
@@ -1589,49 +1616,118 @@ fun PlayerShell(
             Row(verticalAlignment = Alignment.CenterVertically) { embeddedTopActions() }
         }
 
-        // 桌面小窗的右上角:置顶、回到窗口、关闭。位置同内嵌时的分享,进出也同一套。
-        // 关闭是回到窗口并暂停:小窗关掉了声音还在放,人找不到它在哪。
+        // 桌面小窗的右上角:透明度调节、穿透锁定、置顶、回到窗口、关闭。
+        // 开启穿透后鼠标点击与滚轮全部穿透给底层应用;按住 Alt 临时恢复交互或点击任务栏自动解锁。
         if (pipWindow != null) {
+            LaunchedEffect(controlsVisible, effectiveLocked) {
+                if (!controlsVisible || effectiveLocked) pipOpacityOpen = false
+            }
             AnimatedVisibility(
-                visible = controlsVisible,
+                visible = controlsVisible && !effectiveLocked,
                 enter = slideInVertically(spatialOffsetSpec) { -it / 2 } + fadeIn(effectsSpec),
                 exit = slideOutVertically(spatialOffsetSpec) { -it / 2 } + fadeOut(effectsSpec),
                 modifier = Modifier.align(Alignment.TopEnd).padding(Spacing.Tight).hoverable(controlsHover),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.Hair),
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(Spacing.Hair),
                 ) {
-                    val pinLabel = stringResource(Res.string.player_pip_pin)
-                    PlayerTooltip(pinLabel, anchorAbove = false) {
-                        PlayerIconButton(
-                            onClick = { pipWindow.setPinned(!pipWindow.pinned) },
-                            icon = Icons.Filled.PushPin,
-                            contentDescription = pinLabel,
-                            selected = pipWindow.pinned,
-                            compact = true,
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.Hair),
+                    ) {
+                        val opacityPercent = (pipWindow.opacity * 100f).toInt()
+                        val opacityLabel = "透明度 $opacityPercent%"
+                        PlayerTooltip(opacityLabel, anchorAbove = false) {
+                            PlayerIconButton(
+                                onClick = {
+                                    pipOpacityOpen = !pipOpacityOpen
+                                    keepAwake()
+                                },
+                                icon = Icons.Filled.Opacity,
+                                contentDescription = opacityLabel,
+                                selected = pipOpacityOpen || pipWindow.opacity < 0.99f,
+                                compact = true,
+                            )
+                        }
+                        val lockLabel = "穿透锁定（点击任务栏或按住 Alt 解锁）"
+                        PlayerTooltip(lockLabel, anchorAbove = false) {
+                            PlayerIconButton(
+                                onClick = {
+                                    pipOpacityOpen = false
+                                    controlsVisible = false
+                                    pipWindow.setClickThrough(true)
+                                    pipLockNoticeNonce++
+                                },
+                                icon = Icons.Filled.LockOpen,
+                                contentDescription = lockLabel,
+                                compact = true,
+                            )
+                        }
+                        val pinLabel = stringResource(Res.string.player_pip_pin)
+                        PlayerTooltip(pinLabel, anchorAbove = false) {
+                            PlayerIconButton(
+                                onClick = { pipWindow.setPinned(!pipWindow.pinned) },
+                                icon = Icons.Filled.PushPin,
+                                contentDescription = pinLabel,
+                                selected = pipWindow.pinned,
+                                compact = true,
+                            )
+                        }
+                        val exitLabel = stringResource(Res.string.player_pip_exit)
+                        PlayerTooltip(exitLabel, anchorAbove = false) {
+                            PlayerIconButton(
+                                onClick = pipWindow::exit,
+                                icon = Icons.Filled.OpenInFull,
+                                contentDescription = exitLabel,
+                                compact = true,
+                            )
+                        }
+                        val closeLabel = stringResource(Res.string.player_pip_close)
+                        PlayerTooltip(closeLabel, anchorAbove = false) {
+                            PlayerIconButton(
+                                onClick = {
+                                    player.pause()
+                                    pipWindow.exit()
+                                },
+                                icon = Icons.Filled.Close,
+                                contentDescription = closeLabel,
+                                compact = true,
+                            )
+                        }
                     }
-                    val exitLabel = stringResource(Res.string.player_pip_exit)
-                    PlayerTooltip(exitLabel, anchorAbove = false) {
-                        PlayerIconButton(
-                            onClick = pipWindow::exit,
-                            icon = Icons.Filled.OpenInFull,
-                            contentDescription = exitLabel,
-                            compact = true,
-                        )
-                    }
-                    val closeLabel = stringResource(Res.string.player_pip_close)
-                    PlayerTooltip(closeLabel, anchorAbove = false) {
-                        PlayerIconButton(
-                            onClick = {
-                                player.pause()
-                                pipWindow.exit()
-                            },
-                            icon = Icons.Filled.Close,
-                            contentDescription = closeLabel,
-                            compact = true,
-                        )
+                    AnimatedVisibility(
+                        visible = pipOpacityOpen,
+                        enter = fadeIn(effectsSpec),
+                        exit = fadeOut(effectsSpec),
+                    ) {
+                        Overlay(modifier = Modifier.padding(top = 2.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(Spacing.Tight),
+                                modifier = Modifier.padding(horizontal = Spacing.Cozy, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "${(pipWindow.opacity * 100f).toInt()}%",
+                                    style = MaterialTheme.typography.labelSmall.tabular,
+                                    color = FixedColors.OnMedia,
+                                )
+                                Slider(
+                                    value = pipWindow.opacity,
+                                    onValueChange = {
+                                        pipWindow.setOpacity(it)
+                                        keepAwake()
+                                    },
+                                    valueRange = 0.25f..1f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = FixedColors.OnMedia,
+                                        activeTrackColor = FixedColors.OnMedia,
+                                        inactiveTrackColor = FixedColors.OnMedia.copy(alpha = 0.3f),
+                                    ),
+                                    modifier = Modifier.width(120.dp).height(28.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1649,9 +1745,12 @@ fun PlayerShell(
         // 鼠标模式下隐藏防误触锁:锁按钮专为横屏握持手指防误触设立,鼠标不存在误触;但若此前触屏已锁上,
         // 仍保留显示以便鼠标也能解锁。
         AnimatedVisibility(
-            visible = isFullscreen && !pip && controlsVisible &&
-                (locked || (pointerSource.isTouchLike && !activeLayout.hasControl(PlayerControlId.Lock))) &&
-                !(levelHud != null && shownLevelDockEnd),
+            visible = controlsVisible && (
+                (isFullscreen && !pip &&
+                    (locked || (pointerSource.isTouchLike && !activeLayout.hasControl(PlayerControlId.Lock))) &&
+                    !(levelHud != null && shownLevelDockEnd)) ||
+                    (pipWindow != null && pipClickThrough)
+                ),
             enter = scaleIn(scaleSpec) + fadeIn(effectsSpec),
             exit = scaleOut(scaleSpec) + fadeOut(effectsSpec),
             modifier = Modifier
@@ -1660,22 +1759,28 @@ fun PlayerShell(
                 .padding(end = Spacing.Cozy)
                 .hoverable(controlsHover),
         ) {
+            val isUnlockedNow = if (pipWindow != null) !pipClickThrough else !locked
             val lockDescription =
-                stringResource(if (locked) Res.string.player_unlock else Res.string.player_lock)
+                stringResource(if (isUnlockedNow) Res.string.player_lock else Res.string.player_unlock)
             PlayerTooltip(lockDescription) {
                 PlayerIconButton(
                     onClick = {
                         // 锁上之后整块画面都不响应,而这件事在画面上只表现为"控件没了"——
                         // 和自动隐藏长得一模一样。两种触感分开:合上和打开是相反的动作。
                         haptics.performHapticFeedback(
-                            if (locked) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn,
+                            if (isUnlockedNow) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff,
                         )
-                        onLockedChange(!locked)
+                        if (pipWindow != null) {
+                            pipWindow.setClickThrough(false)
+                        } else {
+                            onLockedChange(!locked)
+                        }
                     },
-                    icon = if (locked) Icons.Filled.Lock else Icons.Filled.LockOpen,
+                    icon = if (isUnlockedNow) Icons.Filled.LockOpen else Icons.Filled.Lock,
                     contentDescription = lockDescription,
                     // 锁着时用选中态的底色:这时它是画面上唯一的东西,得一眼认出"现在是锁着的"。
-                    selected = locked,
+                    selected = !isUnlockedNow,
+                    compact = pipWindow != null,
                 )
             }
         }
@@ -1744,6 +1849,29 @@ fun PlayerShell(
         }
 
         scope.panel()
+
+        // 桌面小窗开启穿透锁定时的 2.6s 轻量 HUD 提示，告知用户如何解锁。
+        if (pipWindow != null) {
+            AnimatedVisibility(
+                visible = pipLockNoticeVisible,
+                enter = fadeIn(effectsSpec),
+                exit = fadeOut(effectsSpec),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = Spacing.Cozy, vertical = Spacing.Cozy),
+            ) {
+                Overlay {
+                    Text(
+                        text = "已开启穿透锁定，点击任务栏或按住 Alt 解锁",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = FixedColors.OnMedia,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = Spacing.Cozy, vertical = Spacing.Tight),
+                    )
+                }
+            }
+        }
 
         // 桌面小窗没有系统边框,四边四角的拖动区盖在最上层,见 [PipResizeHandles]。
         if (pipWindow != null) PipResizeHandles(pipWindow)

@@ -96,7 +96,7 @@ Android 与桌面端已统一到同一代 Compose 与 Material 3 API 表面（�
 
 - 圆角按容器信息密度取 M3 十档刻度：`extraSmall` 4dp（角标、ID 胶囊）、`small` 8dp（紧凑缩略图、内嵌子块）、`medium` 12dp（代码块、引用块、动态内层附件块）、`large` 16dp（桌面内容岛、模态侧边面板、楼中楼块、分组摘要头卡、纵向网格卡悬停底）、`largeIncreased` 20dp（动态外卡、侧栏 `panelCard`、胶囊多行输入框、助理回答卡）、`extraLarge` 28dp（底部面板、评论输入浮层顶角、个人页身份卡、轮播卡片、扫码登录卡）、`extraExtraLarge` 48dp。
 - 嵌套圆角遵守 optical roundness（外圆角 − 内边距 ≈ 内圆角，最小保底 `4.dp`）。
-- **`Modifier.interactiveCard(shape, baseColor, hoverColor, enableScale)`**：在 `PointerEventPass.Final` 被动监听指针进入/离开与主键按下，**绝不消费事件**。桌面悬停平滑过渡底色，按下提供 `0.985f` 空间弹簧微缩（系统开启「减弱动效」时自动关闭缩放），与外层 `ContextMenuBox` 及内层 `clickable` / `combinedClickable` 无缝共存。
+- **`Modifier.interactiveCard(shape, baseColor, enableScale)` 与 `noHoverClickable` / `noHoverCombinedClickable`**：`interactiveCard` 在 `PointerEventPass.Final` 被动监听主键按下，**绝不消费事件**，提供 `0.985f` 空间弹簧微缩反馈（开启「减弱动效」时自动关闭）并与 `ContextMenuBox` 无缝共存。桌面端不对大面积内容卡片（视频卡/行、动态卡、评论行、收藏夹/合集/离线卡等）做鼠标悬停底色或灰蒙层染色，卡片点击统一通过 `NoHoverRipple`（`noHoverClickable` / `noHoverCombinedClickable`）保留点击水波纹、键盘焦点与手型光标；小控件与导航/菜单项则在 `BilbyTheme` / `PlayerTheme` 中以 `hoveredAlpha = 0.04f` 保持克制的轻量悬停反馈。
 
 ### 1.5 间距与元信息分隔符（`ui/theme/Dimens.kt`）
 
@@ -123,7 +123,7 @@ Android 与桌面端已统一到同一代 Compose 与 Material 3 API 表面（�
 
 ### 2.3 播放页五格分段动作栏（`ActionButtonsRow`）
 
-- 播放页 `UpRow`（去底色直接落在 `surface` 上，左右与 `TitleBlock` 及下方动作栏严格对齐 `16.dp` 外边距，桌面悬停底色取 `surfaceContainer`）下方为五格等宽动作栏：**点赞（长按 1500ms 触发一键三连进度填充与回弹） / 投币 / 收藏 / 稍后看 / 听视频**。
+- 播放页 `UpRow`（去底色直接落在 `surface` 上，左右与 `TitleBlock` 及下方动作栏严格对齐 `16.dp` 外边距）下方为五格等宽动作栏：**点赞（长按 1500ms 触发一键三连进度填充与回弹） / 投币 / 收藏 / 稍后看 / 听视频**。
 - 选中态切换实心图标与强调容器色，计数统一用 `labelSmallEmphasized.tabular`，点击与三连完成带空间弹簧缩放反馈。
 - 点赞、投币、收藏、稍后再看全部采用**本地乐观更新**，绝不因写操作重拉整页详情导致数字二次闪烁。
 
@@ -131,7 +131,7 @@ Android 与桌面端已统一到同一代 Compose 与 Material 3 API 表面（�
 
 1. **窄屏横排 `VideoRow` vs 宽屏纵向 `VideoGridCard`**：
    - 单列窄屏（`Compact` 或窄分栏）渲染拇指友好的横排 `VideoRow`（16:10 封面 `128..176dp`、`bodyLargeEmphasized` 两行标题、发布时间 + UP 名单行、`StatRow` 图标化计数）。
-   - 多列宽屏（`AdaptiveVideoGridContent` / `rememberVideoGridColumnCount` 下的 `Medium+`）按「设置 → 外观 → 每行视频数」（默认 5，3–7 可调）结合显示器全宽比例折算列数并渲染纵向 16:10 `VideoGridCard`（`14.dp` 封面圆角、`minLines = 2` 固定双行标题对齐同行基线、底栏 `20.dp` 头像 + 可点 UP 名 + `MetaSeparator` + 时间 + `StatRow` + `interactiveCard` 悬停底色）。
+   - 多列宽屏（`AdaptiveVideoGridContent` / `rememberVideoGridColumnCount` 下的 `Medium+`）按「设置 → 外观 → 每行视频数」（默认 5，3–7 可调）结合显示器全宽比例折算列数并渲染纵向 16:10 `VideoGridCard`（`14.dp` 封面圆角、`minLines = 2` 固定双行标题对齐同行基线、底栏 `20.dp` 头像 + 可点 UP 名 + `MetaSeparator` + 时间 + `StatRow` + `interactiveCard` 按压微缩与 `noHoverCombinedClickable` 无悬停染色点击）。
    - 窄屏行尾保留 `⋮` 溢出按钮；宽屏隐藏 `⋮`，统一由右键/长按 `ContextMenuBox` 弹出 `VideoCommonMenuItems`。
 2. **有界队列与编号引用统一走 `SegmentedListItem`**：
    - 播放队列（`EpisodeList`）、`LiveNowSheet`、设置子组（`SettingsGroup`）与搜索助理出处列表（`AgentAnswerView`）统一采用 `SegmentedListItem`（`surfaceContainer`，项间 `SegmentedGap`），当前播放项以 `secondaryContainer` 高亮配 `bodyMediumEmphasized` 标题。
@@ -183,8 +183,8 @@ Android 与桌面端已统一到同一代 Compose 与 Material 3 API 表面（�
 
 Compose 的 `SelectionContainer` 若直接套在可点击卡片外层或跨 `LazyColumn` 回收行包裹，会抢走点击/长按手势，并在滚出屏幕节点销毁时引发崩溃。全应用统一实行**指针与触屏双模态复制契约**：
 
-1. **非点击阅读块**（展开后的视频标题与简介、`DynamicDetailScreen` 顶卡正文、`ArticleScreen` 标题与段落/列表、`AgentAnswerView` 回答与提问）：
-   - 桌面指针环境（`!LocalPointerSource.current.isTouchLike`）外包 `SelectionContainer`，提供原生 I-beam 光标划选，同时保持 `BiliRichText` 内的 `LinkAnnotation`（站内链接、`@提及`、时间戳）可点；
+1. **阅读与正文块**（展开后的视频标题与简介、`CommentRow` 主楼与楼中楼正文、流内与详情页 `DynamicCardView` 正文、`WhisperScreen` 私信气泡、`MessageScreen` 系统通知、`PushFeed` 附言、`ArticleScreen` 标题与段落/列表、`AgentAnswerView` 回答与提问）：
+   - 桌面指针环境（`!LocalPointerSource.current.isTouchLike`）均按单条独立包裹局部 `SelectionContainer`（绝不跨 `LazyColumn` 行），提供原生 I-beam 光标划选与 Ctrl+C 复制，同时保持 `BiliRichText` 内的 `LinkAnnotation`（站内链接、`@提及`、时间戳）可点；
    - 双端同时外包 `ContextMenuBox`（桌面右键 / `Shift+F10`、触屏长按），提供一键「复制…」与「选择文本」（打开带滚动上限的 `SelectableTextDialog` 供自由选词复制原文）。
 2. **可点击列表项、卡片与胶囊**（全站 `VideoRow` / `VideoGridCard` 的 `VideoCommonMenuItems`、`CommentRow`、流内 `DynamicCardView`、`WhisperScreen` 的 `TextBubble`、`TagToken`、`UpRow`、直播间顶栏与弹幕行）：
    - 统一通过 `ContextMenuBox` 提供结构化复制项（复制标题、复制 BV/AV 号、复制昵称、复制 UID、复制评论、复制动态正文/转发正文/动态链接、复制消息、复制弹幕）与 `SelectableTextDialog`。
@@ -196,7 +196,7 @@ Compose 的 `SelectionContainer` 若直接套在可点击卡片外层或跨 `Laz
 ### 2.7b 评论、动态、专栏、状态与破坏性确认细则
 
 - **评论区（`CommentSection.kt`）**：`NameLine` 取 `labelLargeEmphasized`（`onSurfaceVariant`），正文 14/24sp，楼中楼整组收进 `surfaceContainer` + `shapes.large`（16dp）单容器（24dp 头像、14/22sp），「查看全部 N 条回复」打开带粘性 `footer` 的 `CommentThreadSheet`。
-- **动态卡片（`DynamicCardView.kt`）**：外卡 `surfaceContainer` + `shapes.largeIncreased`（20dp，可打开态配 `interactiveCard` 悬停反馈）；内嵌视频（`DynamicContent.Video`）、直播、番剧、预约、投票与转发卡统一收进 `blockStyle`（外层内块 `surfaceContainerHigh` + `shapes.medium`，转发内层子块 `surfaceContainerHighest` + `shapes.small`）。整卡只有「直播中」与摘要「阅读全文 / 展开」两处可点入口使用 `primary`。
+- **动态卡片（`DynamicCardView.kt`）**：外卡 `surfaceContainer` + `shapes.largeIncreased`（20dp，可打开态配 `interactiveCard` 按压反馈与 `noHoverCombinedClickable` 无悬停染色点击）；内嵌视频（`DynamicContent.Video`）、直播、番剧、预约、投票与转发卡统一收进 `blockStyle`（外层内块 `surfaceContainerHigh` + `shapes.medium`，转发内层子块 `surfaceContainerHighest` + `shapes.small`）。整卡只有「直播中」与摘要「阅读全文 / 展开」两处可点入口使用 `primary`。
 - **专栏阅读（`ArticleScreen.kt`）**：`headlineMediumEmphasized` 标题、16/28sp 宽松正文行高；正文插图一律单张整宽按原比例顺序排列（长图按 16:10 裁引子，点开进 `ImageViewer` 通篇左右翻看），不压成动态九宫格。
 - **等待指示与静止空态（`States.kt`）**：200ms 内不闪指示器；不确定进度统一用 M3E `LoadingIndicator`（`FullScreenLoading` 48dp、`LoadingSpinner` 24dp、`InlineProgress`、`ListFooter`，减弱动效退回静止 `StaticLoadingToken`）与 `RefreshBox`；确定百分比用 `LinearProgressIndicator`；列表首载用同构脉冲骨架屏（`Skeleton.kt`）。空态与错误态采用完全静止的 `StateBackdropIcon`（`Cookie9Sided` 色块底托），禁止任何空闲呼吸动画。
 - **不可逆破坏性确认（`DestructiveConfirmButton`）**：删除缓存/历史/评论、清空列表或移出分组等不可逆操作确认钮统一使用 `DestructiveConfirmButton`（`colorScheme.error` / `onError`），不用低辨识度纯文字按钮。

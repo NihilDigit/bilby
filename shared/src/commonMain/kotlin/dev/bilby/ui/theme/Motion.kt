@@ -1,11 +1,13 @@
 package dev.bilby.ui.theme
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -20,9 +22,11 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.IntOffset
 
 /**
@@ -159,8 +163,11 @@ object Motion {
 private const val InteractiveCardPressScale = 0.985f
 
 /**
- * 交互式卡片容器:指针悬停时平滑插值过渡底色([baseColor] → [hoverColor]),主按键或触屏按下时给
+ * 交互式卡片容器:保留卡片圆角裁切与静止底色([baseColor]),主按键或触屏按下时给
  * `0.985f` 的空间弹簧微缩反馈(开启系统"减弱动效"或 [enableScale] 为 false 时关闭缩放)。
+ *
+ * 桌面端不对大面积卡片做悬停底色染色:指针划过或停驻阅读时容器保持静止,
+ * 仅在真正按压或悬浮到内部按钮上时给出反馈。
  *
  * 在 [PointerEventPass.Final] 被动观察指针状态、**绝不消费任何按下或抬起事件**,保证外层
  * `ContextMenuBox` 以及内层 `clickable` / `combinedClickable` / 子按钮全部按原样响应。
@@ -170,31 +177,12 @@ private const val InteractiveCardPressScale = 0.985f
 fun Modifier.interactiveCard(
     shape: Shape = MaterialTheme.shapes.large,
     baseColor: Color = Color.Transparent,
-    hoverColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
     enableScale: Boolean = true,
 ): Modifier {
     val reducedMotion = rememberReducedMotion()
     val motion = MaterialTheme.motionScheme
-    var hovered by remember { mutableStateOf(false) }
     var pressed by remember { mutableStateOf(false) }
 
-    // 透明端点的 RGB 与对端对齐(alpha = 0),避免浅色主题下从纯黑透明插值时途经灰雾。
-    val restingColor = if (baseColor.alpha == 0f && hoverColor.alpha > 0f) {
-        hoverColor.copy(alpha = 0f)
-    } else {
-        baseColor
-    }
-    val activeHoverColor = if (hoverColor.alpha == 0f && baseColor.alpha > 0f) {
-        baseColor.copy(alpha = 0f)
-    } else {
-        hoverColor
-    }
-
-    val containerColor by animateColorAsState(
-        targetValue = if (hovered) activeHoverColor else restingColor,
-        animationSpec = motion.fastEffectsSpec(),
-        label = "interactiveCardColor",
-    )
     val scale by animateFloatAsState(
         targetValue = if (enableScale && !reducedMotion && pressed) InteractiveCardPressScale else 1f,
         animationSpec = motion.fastSpatialSpec(),
@@ -207,25 +195,15 @@ fun Modifier.interactiveCard(
             scaleY = scale
         }
         .clip(shape)
-        .background(containerColor, shape)
+        .then(if (baseColor.alpha > 0f) Modifier.background(baseColor, shape) else Modifier)
         .pointerInput(Unit) {
             try {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Final)
-                        val isTouch = event.changes.any { it.type == PointerType.Touch }
                         when (event.type) {
-                            PointerEventType.Enter -> if (!isTouch) hovered = true
-                            PointerEventType.Exit -> {
-                                hovered = false
-                                pressed = false
-                            }
+                            PointerEventType.Exit -> pressed = false
                             PointerEventType.Move -> {
-                                if (isTouch) {
-                                    hovered = false
-                                } else if (!hovered) {
-                                    hovered = true
-                                }
                                 if (pressed && event.changes.any { !it.pressed || it.isConsumed }) {
                                     pressed = false
                                 }
@@ -237,14 +215,68 @@ fun Modifier.interactiveCard(
                         if (!anyPrimaryPressed) {
                             pressed = false
                         } else if (event.type == PointerEventType.Press) {
-                            if (isTouch) hovered = false
                             pressed = true
                         }
                     }
                 }
             } finally {
-                hovered = false
                 pressed = false
             }
         }
+}
+
+/**
+ * 大面积卡片或阅读流条目的单击修饰符:使用 [NoHoverRipple] 保留点击水波纹与焦点态、
+ * 消除鼠标悬停灰蒙层,并在可点态下提供手型光标。
+ */
+@Composable
+fun Modifier.noHoverClickable(
+    enabled: Boolean = true,
+    onClickLabel: String? = null,
+    role: Role? = null,
+    interactionSource: MutableInteractionSource? = null,
+    onClick: () -> Unit,
+): Modifier {
+    val resolvedSource = interactionSource ?: remember { MutableInteractionSource() }
+    return this
+        .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
+        .clickable(
+            interactionSource = resolvedSource,
+            indication = NoHoverRipple,
+            enabled = enabled,
+            onClickLabel = onClickLabel,
+            role = role,
+            onClick = onClick,
+        )
+}
+
+/**
+ * 大面积卡片或阅读流条目的单击/长按修饰符:使用 [NoHoverRipple] 保留点击水波纹与焦点态、
+ * 消除鼠标悬停灰蒙层,并在可点态下提供手型光标。
+ */
+@Composable
+fun Modifier.noHoverCombinedClickable(
+    enabled: Boolean = true,
+    onClickLabel: String? = null,
+    role: Role? = null,
+    onLongClickLabel: String? = null,
+    onLongClick: (() -> Unit)? = null,
+    onDoubleClick: (() -> Unit)? = null,
+    interactionSource: MutableInteractionSource? = null,
+    onClick: () -> Unit,
+): Modifier {
+    val resolvedSource = interactionSource ?: remember { MutableInteractionSource() }
+    return this
+        .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
+        .combinedClickable(
+            interactionSource = resolvedSource,
+            indication = NoHoverRipple,
+            enabled = enabled,
+            onClickLabel = onClickLabel,
+            role = role,
+            onLongClickLabel = onLongClickLabel,
+            onLongClick = onLongClick,
+            onDoubleClick = onDoubleClick,
+            onClick = onClick,
+        )
 }

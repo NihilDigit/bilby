@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,6 +33,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridItemSpanScope
 import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
@@ -39,6 +41,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -66,14 +69,10 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.carousel.CarouselDefaults
-import androidx.compose.material3.carousel.CarouselItemScope
-import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
-import androidx.compose.material3.carousel.HorizontalUncontainedCarousel
-import androidx.compose.material3.carousel.rememberCarouselState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -151,6 +150,7 @@ import dev.bilby.ui.theme.Dimens
 import dev.bilby.ui.theme.FixedColors
 import dev.bilby.ui.theme.Spacing
 import dev.bilby.ui.theme.interactiveCard
+import dev.bilby.ui.theme.noHoverClickable
 import dev.bilby.ui.theme.rememberReducedMotion
 import dev.bilby.ui.theme.tabular
 import dev.bilby.ui.windowDragArea
@@ -571,6 +571,7 @@ private fun FeedList(
                         }
                         feedDisplayNodes(
                             nodes = beforeNodes,
+                            listState = listState,
                             expandedBurstIds = expandedBurstIds,
                             multiColumn = multiColumn,
                             wide = wide,
@@ -588,6 +589,7 @@ private fun FeedList(
                         }
                         feedDisplayNodes(
                             nodes = fromNodes,
+                            listState = listState,
                             expandedBurstIds = expandedBurstIds,
                             multiColumn = multiColumn,
                             wide = wide,
@@ -748,8 +750,8 @@ private fun FeedHeader(
 }
 
 /**
- * 推送、关注动态与定时白名单入口:收口进 M3E [ButtonGroup](`animateWidth` 弹性伸缩 + 窄屏自动折叠溢出菜单),
- * 内层延续 `32.dp` 高、`10.dp` 小圆角的轻量 `surfaceContainerLow` 方案 C 视觉;
+ * 推送、关注动态与定时白名单入口:与全站顶栏和右侧窗口控制键保持同一套无描边轻量图标/文字语言,
+ * 避免带框孤立按钮紧贴无框系统窗口按钮造成右上角视觉失衡;
  * 键鼠刷新固定锚定在左侧标题「订阅」旁([FeedHeader])。
  */
 @Composable
@@ -764,175 +766,70 @@ private fun FeedHeaderActions(
     val pushesLabel = stringResource(Res.string.feed_up_pushes_entry)
     val dynamicsLabel = stringResource(Res.string.dynamic_other_entry)
     val nightModeLabel = stringResource(Res.string.settings_section_night_mode)
-    ButtonGroup(
-        overflowIndicator = { menuState ->
-            ButtonGroupDefaults.OverflowIndicator(
-                menuState = menuState,
-                shape = HeaderTileShape,
-                colors = IconButtonDefaults.iconButtonColors(
-                    containerColor = colorScheme.surfaceContainerLow,
-                    contentColor = colorScheme.onSurfaceVariant,
-                ),
-            )
-        },
-        horizontalArrangement = Arrangement.spacedBy(HeaderTileGap),
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Hair),
         modifier = modifier,
     ) {
         if (includeNavActions) {
             // UP 主推送来的私信。同一条规矩:没有计数,没有红点。
-            customItem(
-                buttonGroupContent = {
-                    val interactionSource = remember { MutableInteractionSource() }
-                    FeedToolbarTile(
-                        icon = Icons.Outlined.Mail,
-                        label = pushesLabel,
-                        interactionSource = interactionSource,
-                        modifier = Modifier.animateWidth(interactionSource),
-                        onClick = onOpenPushes,
-                    )
-                },
-                menuContent = { menuState ->
-                    DropdownMenuItem(
-                        text = { Text(pushesLabel) },
-                        leadingIcon = { Icon(Icons.Outlined.Mail, contentDescription = null) },
-                        onClick = {
-                            menuState.dismiss()
-                            onOpenPushes()
-                        },
-                    )
-                },
-            )
-            customItem(
-                buttonGroupContent = {
-                    val interactionSource = remember { MutableInteractionSource() }
-                    FeedToolbarTile(
-                        icon = Icons.AutoMirrored.Outlined.Article,
-                        label = dynamicsLabel,
-                        interactionSource = interactionSource,
-                        modifier = Modifier.animateWidth(interactionSource),
-                        onClick = onOpenOtherDynamics,
-                    )
-                },
-                menuContent = { menuState ->
-                    DropdownMenuItem(
-                        text = { Text(dynamicsLabel) },
-                        leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Article, contentDescription = null) },
-                        onClick = {
-                            menuState.dismiss()
-                            onOpenOtherDynamics()
-                        },
-                    )
-                },
-            )
-        }
-        if (onEnterNightMode != null) {
-            customItem(
-                buttonGroupContent = {
-                    val interactionSource = remember { MutableInteractionSource() }
-                    BilbyTooltip(text = nightModeLabel) {
-                        FeedToolbarTile(
-                            icon = Icons.Outlined.Schedule,
-                            label = null,
-                            contentDescription = nightModeLabel,
-                            interactionSource = interactionSource,
-                            modifier = Modifier.animateWidth(interactionSource),
-                            onClick = onEnterNightMode,
-                        )
-                    }
-                },
-                menuContent = { menuState ->
-                    DropdownMenuItem(
-                        text = { Text(nightModeLabel) },
-                        leadingIcon = { Icon(Icons.Outlined.Schedule, contentDescription = null) },
-                        onClick = {
-                            menuState.dismiss()
-                            onEnterNightMode()
-                        },
-                    )
-                },
-            )
-        }
-    }
-}
-
-@Composable
-private fun FeedToolbarTile(
-    icon: ImageVector,
-    label: String?,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    contentDescription: String? = null,
-    loading: Boolean = false,
-    interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
-) {
-    val colorScheme = MaterialTheme.colorScheme
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier
-            .heightIn(min = Dimens.MinTouchTarget)
-            .semantics(mergeDescendants = true) {
-                if (contentDescription != null) this.contentDescription = contentDescription
-            }
-            .clickable(
-                enabled = !loading,
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            ),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(HeaderTileIconGap, Alignment.CenterHorizontally),
-            modifier = Modifier
-                .height(HeaderTileHeight)
-                .then(if (label == null) Modifier.width(HeaderTileIconWidth) else Modifier)
-                .interactiveCard(
-                    shape = HeaderTileShape,
-                    baseColor = colorScheme.surfaceContainerLow,
-                    hoverColor = colorScheme.surfaceContainerHigh,
-                )
-                .border(HeaderTileBorderWidth, colorScheme.outlineVariant.copy(alpha = HeaderTileBorderAlpha), HeaderTileShape)
-                .then(
-                    if (label != null) {
-                        Modifier.padding(horizontal = HeaderTileHorizontalPadding)
-                    } else {
-                        Modifier
-                    },
+            TextButton(
+                onClick = onOpenPushes,
+                contentPadding = PaddingValues(horizontal = Spacing.Tight, vertical = 0.dp),
+                colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
+                    contentColor = colorScheme.onSurfaceVariant,
                 ),
-        ) {
-            if (loading) {
-                LoadingSpinner(size = HeaderTileIconSize)
-            } else {
+            ) {
                 Icon(
-                    imageVector = icon,
+                    imageVector = Icons.Outlined.Mail,
                     contentDescription = null,
-                    tint = colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(HeaderTileIconSize),
+                    modifier = Modifier.size(HeaderActionIconSize),
+                )
+                Spacer(Modifier.width(HeaderActionIconGap))
+                Text(
+                    text = pushesLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
                 )
             }
-            if (label != null) {
+            TextButton(
+                onClick = onOpenOtherDynamics,
+                contentPadding = PaddingValues(horizontal = Spacing.Tight, vertical = 0.dp),
+                colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
+                    contentColor = colorScheme.onSurfaceVariant,
+                ),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.Article,
+                    contentDescription = null,
+                    modifier = Modifier.size(HeaderActionIconSize),
+                )
+                Spacer(Modifier.width(HeaderActionIconGap))
                 Text(
-                    text = label,
+                    text = dynamicsLabel,
                     style = MaterialTheme.typography.labelLarge,
-                    color = colorScheme.onSurface,
                     maxLines = 1,
                 )
             }
         }
+        if (onEnterNightMode != null) {
+            BilbyTooltip(text = nightModeLabel) {
+                IconButton(onClick = onEnterNightMode) {
+                    Icon(
+                        imageVector = Icons.Outlined.Schedule,
+                        contentDescription = nightModeLabel,
+                        tint = colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(HeaderActionNightIconSize),
+                    )
+                }
+            }
+        }
     }
 }
 
-private val HeaderTileHeight = 32.dp
-private val HeaderTileIconWidth = 32.dp
-private val HeaderTileCorner = 10.dp
-private val HeaderTileShape = RoundedCornerShape(HeaderTileCorner)
-private val HeaderTileBorderWidth = 1.dp
-private const val HeaderTileBorderAlpha = 0.55f
-private val HeaderTileGap = 6.dp
-private val HeaderTileIconSize = 16.dp
-private val HeaderTileIconGap = 6.dp
-private val HeaderTileHorizontalPadding = 12.dp
+private val HeaderActionIconSize = 18.dp
+private val HeaderActionNightIconSize = 20.dp
+private val HeaderActionIconGap = 6.dp
 
 /** 单条投稿卡片或行,含「不再显示」与复制标题菜单。 */
 @Composable
@@ -1405,7 +1302,6 @@ private fun LiveNowRailSlot(
             .interactiveCard(
                 shape = MaterialTheme.shapes.medium,
                 baseColor = Color.Transparent,
-                hoverColor = colors.surfaceContainerLow,
             )
             .clickable(role = Role.Button, onClick = onClick)
             .padding(
@@ -1566,7 +1462,6 @@ private fun UpSlot(
             .interactiveCard(
                 shape = MaterialTheme.shapes.medium,
                 baseColor = Color.Transparent,
-                hoverColor = MaterialTheme.colorScheme.surfaceContainerLow,
             )
             .clickable(role = Role.Button, onClick = onClick)
             .padding(vertical = Spacing.Hair, horizontal = SlotInset)
@@ -1587,6 +1482,8 @@ private fun UpSlot(
     }
 }
 
+private fun burstCollapseKey(leadId: String): String = "burst-collapse:$leadId"
+
 private val BurstIdSetSaver = listSaver<Set<String>, String>(
     save = { it.toList() },
     restore = { it.toSet() },
@@ -1594,6 +1491,7 @@ private val BurstIdSetSaver = listSaver<Set<String>, String>(
 
 private fun LazyGridScope.feedDisplayNodes(
     nodes: List<FeedDisplayNode>,
+    listState: LazyGridState,
     expandedBurstIds: Set<String>,
     multiColumn: Boolean,
     wide: Boolean,
@@ -1635,22 +1533,44 @@ private fun LazyGridScope.feedDisplayNodes(
                         )
                     }
                 } else {
+                    node.all.forEach { entry ->
+                        item(key = entry.id, contentType = "feed-entry") {
+                            FeedEntryItem(
+                                item = entry,
+                                onItemClick = onItemClick,
+                                onUpClick = onUpClick,
+                                onExcludeUp = onExcludeUp,
+                                onAddToView = onAddToView,
+                                multiColumn = multiColumn,
+                                wide = wide,
+                                modifier = Modifier.animateItem(),
+                            )
+                        }
+                    }
+                    val collapseKey = burstCollapseKey(node.lead.id)
                     item(
-                        key = node.lead.id,
-                        span = FullLine,
-                        contentType = "burst-expanded-carousel",
+                        key = collapseKey,
+                        contentType = "burst-collapse",
                     ) {
-                        BurstExpandedCarousel(
-                            node = node,
-                            multiColumn = multiColumn,
-                            wide = wide,
-                            onCollapse = { onCollapseBurst(node.anchorId) },
-                            onItemClick = onItemClick,
-                            onUpClick = onUpClick,
-                            onExcludeUp = onExcludeUp,
-                            onAddToView = onAddToView,
-                            modifier = Modifier.animateItem(),
-                        )
+                        if (multiColumn) {
+                            BurstCollapseCard(
+                                upName = node.lead.upName,
+                                totalCount = node.totalCount,
+                                listState = listState,
+                                selfKey = collapseKey,
+                                leadKey = node.lead.id,
+                                lastKey = node.all.last().id,
+                                onCollapse = { onCollapseBurst(node.anchorId) },
+                                modifier = Modifier.animateItem(),
+                            )
+                        } else {
+                            BurstCollapseRow(
+                                upName = node.lead.upName,
+                                totalCount = node.totalCount,
+                                onCollapse = { onCollapseBurst(node.anchorId) },
+                                modifier = Modifier.animateItem(),
+                            )
+                        }
                     }
                 }
             }
@@ -1822,243 +1742,166 @@ private fun BurstStackedItem(
     }
 }
 
-/**
- * 连发组展开态：横跨整行以 M3E `HorizontalMultiBrowseCarousel`（减弱动效时回退等宽
- * `HorizontalUncontainedCarousel`）横向浏览同一 UP 主的连续投稿，保留顶部作者信息、收起入口
- * 以及每张卡片的正常点按与右键/长按操作菜单。
- */
+/** 多列网格连发组展开后跟在最后一条之后的收起卡片，占 1 格网格单元且与同行视频卡片等高，箭头动态指向连发区。 */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun BurstExpandedCarousel(
-    node: FeedDisplayNode.Burst,
-    multiColumn: Boolean,
-    wide: Boolean,
+private fun BurstCollapseCard(
+    upName: String,
+    totalCount: Int,
+    listState: LazyGridState,
+    selfKey: String,
+    leadKey: String,
+    lastKey: String,
     onCollapse: () -> Unit,
-    onItemClick: (FeedEntry) -> Unit,
-    onUpClick: (Long) -> Unit,
-    onExcludeUp: (Long, String) -> Unit,
-    onAddToView: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val carouselState = rememberCarouselState { node.all.size }
-    val reducedMotion = rememberReducedMotion()
-    val useWideMetrics = wide || multiColumn
-    val preferredWidth = if (useWideMetrics) BurstCarouselPreferredWidthWide else BurstCarouselPreferredWidthCompact
-    val cardHeight = if (useWideMetrics) BurstCarouselHeightWide else BurstCarouselHeightCompact
-    val outerHorizontalPadding = if (multiColumn) GridCardHorizontalPadding else Spacing.Tight
-    val outerVerticalPadding = if (multiColumn) GridCardVerticalPadding else Spacing.Hair
+    val targetAngle by remember(listState, selfKey, leadKey, lastKey) {
+        derivedStateOf {
+            val visible = listState.layoutInfo.visibleItemsInfo
+            val self = visible.firstOrNull { it.key == selfKey } ?: return@derivedStateOf 0f
+            val prev = visible.firstOrNull { it.key == lastKey }
+            val lead = visible.firstOrNull { it.key == leadKey }
+            val selfCenterX = self.offset.x + self.size.width / 2f
+            val selfCenterY = self.offset.y + self.size.height / 2f
+            val rowToleranceY = self.size.height * 0.45f
+            val colToleranceX = self.size.width * 0.45f
+            when {
+                prev != null -> {
+                    val dx = (prev.offset.x + prev.size.width / 2f) - selfCenterX
+                    val dy = (prev.offset.y + prev.size.height / 2f) - selfCenterY
+                    val leadDy = lead?.let { (it.offset.y + it.size.height / 2f) - selfCenterY } ?: dy
+                    when {
+                        dx < -colToleranceX && kotlin.math.abs(dy) <= rowToleranceY ->
+                            if (lead != null && leadDy < -rowToleranceY) -45f else -90f
+                        dx < -colToleranceX && dy < -rowToleranceY -> -45f
+                        dx > colToleranceX && dy < -rowToleranceY -> 45f
+                        else -> 0f
+                    }
+                }
+                lead != null -> {
+                    val dx = (lead.offset.x + lead.size.width / 2f) - selfCenterX
+                    val dy = (lead.offset.y + lead.size.height / 2f) - selfCenterY
+                    when {
+                        dx < -colToleranceX && dy < -rowToleranceY -> -45f
+                        dx > colToleranceX && dy < -rowToleranceY -> 45f
+                        else -> 0f
+                    }
+                }
+                else -> 0f
+            }
+        }
+    }
+    val arrowRotation by animateFloatAsState(
+        targetValue = targetAngle,
+        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+        label = "burst-collapse-arrow",
+    )
 
-    Column(
+    val density = LocalDensity.current
+    val titleLineHeightDp = with(density) { MaterialTheme.typography.bodyLargeEmphasized.lineHeight.toDp() }
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = outerHorizontalPadding, vertical = outerVerticalPadding)
-            .clip(MaterialTheme.shapes.large)
-            .background(colors.surfaceContainerLow)
-            .padding(bottom = Spacing.Cozy),
+            .padding(horizontal = GridCardHorizontalPadding, vertical = GridCardVerticalPadding),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Spacing.Tight),
+        // 轻量尺寸骨架镜像 VideoGridCard(16:10 封面 + 两行强调标题 + 20dp 作者行 + 8dp 内边距)，
+        // 避免构造不可见 Text("\n") 做冗余文本测量。
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = Spacing.Cozy, end = Spacing.Tight, top = Spacing.Hair, bottom = Spacing.Hair),
+                .padding(Spacing.Tight),
         ) {
-            val upMid = node.lead.upMid
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Spacing.Tight),
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(MaterialTheme.shapes.small)
-                    .then(
-                        if (upMid != 0L) {
-                            Modifier.clickable(role = Role.Button) { onUpClick(upMid) }
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .padding(horizontal = Spacing.Hair, vertical = Spacing.Hair),
-            ) {
-                Avatar(url = node.lead.upFaceUrl, size = BurstHeaderAvatarSize)
-                Text(
-                    text = stringResource(Res.string.feed_burst_header, node.lead.upName, node.totalCount),
-                    style = MaterialTheme.typography.titleSmallEmphasized.tabular,
-                    color = colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            TextButton(onClick = onCollapse) {
-                Icon(
-                    imageVector = Icons.Outlined.KeyboardArrowUp,
-                    contentDescription = null,
-                    modifier = Modifier.size(Dimens.IconInline),
-                )
-                Spacer(Modifier.width(Spacing.Hair))
-                Text(text = stringResource(Res.string.feed_burst_collapse))
-            }
+            Box(modifier = Modifier.fillMaxWidth().aspectRatio(16f / 10f))
+            Spacer(modifier = Modifier.height(Spacing.Tight + titleLineHeightDp * 2 + Spacing.Hair + GridAuthorLineHeight))
         }
-
-        val carouselModifier = Modifier
-            .fillMaxWidth()
-            .height(cardHeight)
-            .verticalWheelScrollsRow(carouselState)
-        val contentPadding = PaddingValues(horizontal = Spacing.Cozy)
-        if (reducedMotion) {
-            HorizontalUncontainedCarousel(
-                state = carouselState,
-                itemWidth = preferredWidth,
-                modifier = carouselModifier,
-                itemSpacing = Spacing.Tight,
-                contentPadding = contentPadding,
-            ) { index ->
-                node.all.getOrNull(index)?.let { entry ->
-                    BurstCarouselCard(
-                        entry = entry,
-                        onClick = { onItemClick(entry) },
-                        onUpClick = onUpClick,
-                        onExcludeUp = onExcludeUp,
-                        onAddToView = onAddToView,
-                    )
-                }
-            }
-        } else {
-            HorizontalMultiBrowseCarousel(
-                state = carouselState,
-                preferredItemWidth = preferredWidth,
-                modifier = carouselModifier,
-                itemSpacing = Spacing.Tight,
-                flingBehavior = CarouselDefaults.multiBrowseFlingBehavior(
-                    state = carouselState,
-                    snapAnimationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
-                ),
-                contentPadding = contentPadding,
-            ) { index ->
-                node.all.getOrNull(index)?.let { entry ->
-                    BurstCarouselCard(
-                        entry = entry,
-                        onClick = { onItemClick(entry) },
-                        onUpClick = onUpClick,
-                        onExcludeUp = onExcludeUp,
-                        onAddToView = onAddToView,
-                    )
-                }
-            }
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(Spacing.Hair, Alignment.CenterVertically),
+            modifier = Modifier
+                .matchParentSize()
+                .interactiveCard(
+                    shape = MaterialTheme.shapes.large,
+                    baseColor = colors.surfaceContainerHigh,
+                )
+                .noHoverClickable(role = Role.Button, onClick = onCollapse)
+                .padding(horizontal = Spacing.Comfortable, vertical = Spacing.Cozy),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.KeyboardArrowUp,
+                contentDescription = null,
+                tint = colors.primary,
+                modifier = Modifier
+                    .size(Dimens.IconAction)
+                    .graphicsLayer { rotationZ = arrowRotation },
+            )
+            Text(
+                text = stringResource(Res.string.feed_burst_collapse_card_title),
+                style = MaterialTheme.typography.titleSmallEmphasized,
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = stringResource(Res.string.feed_burst_collapse_card_subtitle, upName, totalCount),
+                style = MaterialTheme.typography.bodySmall.tabular,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
+/** 单列列表连发组展开后跟在最后一条之后的收起条，以底部大圆角分段形状承接上方展开条目。 */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun CarouselItemScope.BurstCarouselCard(
-    entry: FeedEntry,
-    onClick: () -> Unit,
-    onUpClick: (Long) -> Unit,
-    onExcludeUp: (Long, String) -> Unit,
-    onAddToView: (String) -> Unit,
+private fun BurstCollapseRow(
+    upName: String,
+    totalCount: Int,
+    onCollapse: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colorScheme = MaterialTheme.colorScheme
-    val rowUi = rememberFeedEntryRowUi(entry, showArticleNote = false)
-    val cardShape = MaterialTheme.shapes.largeIncreased
-
-    ContextMenuBox(
-        onClick = null,
-        menuLabel = stringResource(Res.string.feed_item_actions),
+    val shapes = MaterialTheme.shapes
+    val colors = MaterialTheme.colorScheme
+    val collapseShape = RoundedCornerShape(
+        topStart = shapes.extraSmall.topStart,
+        topEnd = shapes.extraSmall.topEnd,
+        bottomStart = shapes.large.bottomStart,
+        bottomEnd = shapes.large.bottomEnd,
+    )
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Tight, Alignment.CenterHorizontally),
         modifier = modifier
-            .fillMaxSize()
-            .maskClip(cardShape),
-        menu = { close ->
-            FeedEntryMenuItems(entry, close, onUpClick, onExcludeUp, onAddToView)
-        },
-    ) { openMenu ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(colorScheme.surfaceContainerHigh)
-                .combinedClickable(
-                    role = Role.Button,
-                    onClick = onClick,
-                    onLongClick = openMenu,
-                ),
-        ) {
-            BiliAsyncImage(
-                url = rowUi.coverUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+            .fillMaxWidth()
+            .padding(horizontal = Spacing.Tight, vertical = Spacing.Hair / 2)
+            .interactiveCard(
+                shape = collapseShape,
+                baseColor = colors.surfaceContainerHigh,
             )
-            if (rowUi.typeBadge.isNotEmpty()) {
-                MediaBadge(
-                    text = rowUi.typeBadge,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(Spacing.Tight),
-                )
-            }
-            if (rowUi.durationText.isNotEmpty()) {
-                MediaBadge(
-                    text = rowUi.durationText,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(Spacing.Tight),
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .graphicsLayer {
-                        val ratio = carouselItemDrawInfo.size / carouselItemDrawInfo.maxSize.coerceAtLeast(1f)
-                        alpha = ((ratio - 0.52f) / 0.48f).coerceIn(0f, 1f)
-                    }
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            0.38f to FixedColors.ScrimOnMedia.copy(alpha = 0.68f),
-                            1f to FixedColors.ScrimOnMedia,
-                        ),
-                    )
-                    .padding(
-                        start = Spacing.Cozy,
-                        end = Spacing.Cozy,
-                        top = Spacing.Comfortable,
-                        bottom = Spacing.Tight,
-                    ),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = rowUi.title,
-                        style = MaterialTheme.typography.bodyMediumEmphasized,
-                        color = FixedColors.OnMedia,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    rowUi.dateText?.takeIf { it.isNotEmpty() }?.let { dateText ->
-                        Text(
-                            text = dateText,
-                            style = MaterialTheme.typography.labelSmall.tabular,
-                            color = FixedColors.OnMedia.copy(alpha = 0.86f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.graphicsLayer {
-                                val ratio = carouselItemDrawInfo.size / carouselItemDrawInfo.maxSize.coerceAtLeast(1f)
-                                alpha = ((ratio - 0.68f) / 0.32f).coerceIn(0f, 1f)
-                            },
-                        )
-                    }
-                }
-            }
-        }
+            .noHoverClickable(role = Role.Button, onClick = onCollapse)
+            .heightIn(min = Dimens.MinTouchTarget)
+            .padding(horizontal = Spacing.Cozy),
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.KeyboardArrowUp,
+            contentDescription = null,
+            tint = colors.primary,
+            modifier = Modifier.size(Dimens.IconInline),
+        )
+        Text(
+            text = stringResource(Res.string.feed_burst_collapse_row, upName, totalCount),
+            style = MaterialTheme.typography.labelLargeEmphasized.tabular,
+            color = colors.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
-private val BurstHeaderAvatarSize = 24.dp
-private val BurstCarouselPreferredWidthCompact = 196.dp
-private val BurstCarouselPreferredWidthWide = 220.dp
-private val BurstCarouselHeightCompact = 122.dp
-private val BurstCarouselHeightWide = 138.dp
+/** 多列网格连发收起卡对齐 VideoGridCard 作者行的高度占位(与 VideoRow.GridAvatarSize 一致)。 */
+private val GridAuthorLineHeight = 20.dp
 
 /** 网格里横跨整行的那几格:标题行、分隔线、页脚。 */
 private val FullLine: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }

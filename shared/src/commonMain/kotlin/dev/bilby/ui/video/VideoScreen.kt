@@ -717,6 +717,8 @@ fun VideoScreen(
     // 注意听视频这一段与全屏不同:全屏是同一份画面换尺寸,而听视频把视频轨关掉、显示的是
     // 封面,persistent element 到底是"播放器"还是"封面"需要先定,否则 bounds 两端接的
     // 不是同一个东西。
+    val seekBarSegments = rememberSeekBarSegments(sponsorSegments)
+
     if (listening && active != null) {
         // 听视频时系统返回键/侧滑不会自己落到 ListenScreen 顶栏的 onBack 上——不拦的话它
         // 直接穿透到 MainActivity 的 backStack.removeLastOrNull(),整个播放页被弹掉、
@@ -753,6 +755,7 @@ fun VideoScreen(
                 // 那个 LaunchedEffect 自己打开。页面此刻可能已经不是队列当前那一条了(听的时候
                 // 连播过去了),跟过去是 VideoRoute 的职责 —— 它盯着队列,不需要这里通知。
                 onBack = { onListeningChange(false) },
+                seekBarSegments = seekBarSegments,
                 subtitleTracks = subtitleTracks,
                 subtitleLan = subtitleLan,
                 onSelectSubtitle = onSelectSubtitle,
@@ -1022,7 +1025,7 @@ fun VideoScreen(
                     // 不然文字后面还有一朵在转。
                     externalLoading = (audioState.loading || state.loading) && playbackError == null,
                     title = state.detail?.title.orEmpty(),
-                    seekBarSegments = rememberSeekBarSegments(sponsorSegments),
+                    seekBarSegments = seekBarSegments,
                     subtitleTracks = subtitleTracks,
                     currentSubtitleLan = subtitleLan,
                     onSubtitleTrackChange = onSelectSubtitle,

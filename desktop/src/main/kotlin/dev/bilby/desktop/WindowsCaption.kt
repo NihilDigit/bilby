@@ -193,7 +193,18 @@ internal class WindowsCaption(
     private fun frameProc(hwnd: MemorySegment, message: Int, wParam: Long, lParam: Long): Long {
         try {
             if (touch?.handleMessage(message, wParam) == true) return 0
+            val taskbarCreated = WindowsTaskbarControls.taskbarButtonCreatedMessage
+            if (taskbarCreated != 0 && message == taskbarCreated) {
+                WindowsTaskbarControls.onTaskbarButtonCreated(hwnd.address())
+            }
             when (message) {
+                WM_COMMAND -> {
+                    if (((wParam ushr 16) and 0xFFFFL).toInt() == THBN_CLICKED &&
+                        WindowsTaskbarControls.onThumbButtonClicked(hwnd.address(), (wParam and 0xFFFFL).toInt())
+                    ) {
+                        return 0
+                    }
+                }
                 WM_NCCALCSIZE -> return onNcCalcSize(hwnd, wParam, lParam)
                 WM_NCHITTEST -> {
                     val native = callFrame(hwnd, message, wParam, lParam)
@@ -461,7 +472,9 @@ internal class WindowsCaption(
         const val WM_NCLBUTTONDOWN = 0x00A1
         const val WM_NCLBUTTONUP = 0x00A2
         const val WM_NCLBUTTONDBLCLK = 0x00A3
+        const val WM_COMMAND = 0x0111
         const val WM_SYSCOMMAND = 0x0112
+        const val THBN_CLICKED = 0x1800
         const val WM_ENTERSIZEMOVE = 0x0231
         const val WM_EXITSIZEMOVE = 0x0232
         const val WM_NCMOUSELEAVE = 0x02A2

@@ -1,5 +1,7 @@
 package dev.bilby.ui.listen
 
+import androidx.compose.foundation.text.selection.SelectionContainer
+
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -211,6 +213,7 @@ import dev.bilby.ui.components.BilbyTopBar
 import dev.bilby.ui.components.BiliAsyncImage
 import dev.bilby.ui.components.FullScreenLoading
 import dev.bilby.ui.components.SeekBar
+import dev.bilby.ui.components.SeekBarSegment
 import dev.bilby.ui.components.SubtitleTrackMenu
 import dev.bilby.ui.components.VideoCover
 import dev.bilby.ui.AdaptiveContent
@@ -347,6 +350,7 @@ private fun BoundListenSeekBar(
     progress: ListenProgressState,
     playing: Boolean,
     speed: Float,
+    seekBarSegments: List<SeekBarSegment>,
     onSeekStart: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onSeekFinished: () -> Unit,
@@ -361,6 +365,7 @@ private fun BoundListenSeekBar(
         onSeekFinished = onSeekFinished,
         wavy = true,
         playing = playing,
+        segments = seekBarSegments,
         speed = speed,
         timeBubble = false,
         modifier = modifier,
@@ -596,6 +601,8 @@ fun ListenScreen(
     onBack: () -> Unit,
     /** 这条(cid)有哪些字幕轨,含 AI 生成的;和看视频共用同一份 VideoViewModel 状态。 */
     subtitleTracks: List<SubtitleTrack> = emptyList(),
+    /** 空降助手(SponsorBlock)进度条染色段,和看视频页共用同一份分段数据。 */
+    seekBarSegments: List<SeekBarSegment> = emptyList(),
     /** 选中轨的语言代码,空字符串是关(默认)。 */
     subtitleLan: String = "",
     onSelectSubtitle: (String) -> Unit = {},
@@ -977,6 +984,7 @@ fun ListenScreen(
                         progress = progress,
                         playing = isPlaying && windowVisible,
                         speed = speed,
+                        seekBarSegments = seekBarSegments,
                         onSeekStart = seekStart,
                         onSeekTo = seekTo,
                         onSeekFinished = seekFinished,
@@ -1292,6 +1300,7 @@ private fun DiscView(
                 }
             }
             // 听视频整屏只有一条内容,曲目名抬至 headlineSmallEmphasized 建立主视觉锚点。
+            val pointerSelectsText = !LocalPointerSource.current.isTouchLike
             val titleMenuCount = (if (item.title.isNotBlank()) 1 else 0) + (if (item.bvid.isNotBlank()) 1 else 0)
             ContextMenuBox(
                 onClick = null,
@@ -1323,35 +1332,48 @@ private fun DiscView(
                     }
                 },
             ) { openMenu ->
-                Text(
-                    item.title,
-                    style = MaterialTheme.typography.headlineSmallEmphasized,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .semantics {
-                            onLongClick(label = menuLabel) {
-                                openMenu()
-                                true
-                            }
-                        }
-                        .pointerInput(openMenu) {
-                            detectTapGestures(onLongPress = { openMenu() })
-                        },
-                )
+                val titleText: @Composable () -> Unit = {
+                    Text(
+                        item.title,
+                        style = MaterialTheme.typography.headlineSmallEmphasized,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (pointerSelectsText) {
+                                    Modifier
+                                } else {
+                                    Modifier
+                                        .semantics {
+                                            onLongClick(label = menuLabel) {
+                                                openMenu()
+                                                true
+                                            }
+                                        }
+                                        .pointerInput(openMenu) {
+                                            detectTapGestures(onLongPress = { openMenu() })
+                                        }
+                                },
+                            ),
+                    )
+                }
+                if (pointerSelectsText) SelectionContainer(content = titleText) else titleText()
             }
 
             if (item.upName.isNotBlank()) {
-                Text(
-                    item.upName,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = Spacing.Hair),
-                )
+                val upNameText: @Composable () -> Unit = {
+                    Text(
+                        item.upName,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = Spacing.Hair),
+                    )
+                }
+                if (pointerSelectsText) SelectionContainer(content = upNameText) else upNameText()
             }
 
             val qState = queue.state ?: state.queue
@@ -1368,7 +1390,6 @@ private fun DiscView(
                         .interactiveCard(
                             shape = CircleShape,
                             baseColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            hoverColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                             enableScale = true,
                         )
                         .pointerHoverIcon(PointerIcon.Hand)

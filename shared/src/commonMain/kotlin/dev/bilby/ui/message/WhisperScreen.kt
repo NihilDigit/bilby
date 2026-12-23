@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -113,6 +114,7 @@ import dev.bilby.ui.components.BilbyTooltip
 import dev.bilby.ui.components.BiliAsyncImage
 import dev.bilby.ui.components.BiliRichText
 import dev.bilby.ui.components.ContextMenuBox
+import dev.bilby.ui.components.LocalPointerSource
 import dev.bilby.ui.components.EmotePickerPanel
 import dev.bilby.ui.components.EmoteToggleButton
 import dev.bilby.ui.components.ListScrollbar
@@ -588,6 +590,7 @@ private fun TextBubble(
     val menuLabel = stringResource(Res.string.menu_item_actions)
     val bubbleColor = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
     val bubbleContentColor = if (mine) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+    val pointerSelectsText = !LocalPointerSource.current.isTouchLike
 
     if (plain.isBlank()) {
         Surface(
@@ -637,23 +640,37 @@ private fun TextBubble(
             shape = shape,
             modifier = Modifier
                 .clip(shape)
-                .pointerInput(openMenu) {
-                    detectTapGestures(onLongPress = { openMenu() })
-                }
-                .semantics {
-                    onLongClick(label = menuLabel) {
-                        openMenu()
-                        true
-                    }
-                },
+                .then(
+                    if (pointerSelectsText) {
+                        Modifier
+                    } else {
+                        Modifier
+                            .pointerInput(openMenu) {
+                                detectTapGestures(onLongPress = { openMenu() })
+                            }
+                            .semantics {
+                                onLongClick(label = menuLabel) {
+                                    openMenu()
+                                    true
+                                }
+                            }
+                    },
+                ),
         ) {
-            BiliRichText(
-                spans = content.spans,
-                style = MaterialTheme.typography.bodyLarge,
-                onLinkClick = actions.onOpenLink,
-                onMentionClick = {},
-                modifier = Modifier.padding(horizontal = Spacing.Cozy, vertical = Spacing.Tight),
-            )
+            val bubbleText: @Composable () -> Unit = {
+                BiliRichText(
+                    spans = content.spans,
+                    style = MaterialTheme.typography.bodyLarge,
+                    onLinkClick = actions.onOpenLink,
+                    onMentionClick = {},
+                    modifier = Modifier.padding(horizontal = Spacing.Cozy, vertical = Spacing.Tight),
+                )
+            }
+            if (pointerSelectsText) {
+                SelectionContainer(content = bubbleText)
+            } else {
+                bubbleText()
+            }
         }
     }
 }
@@ -757,14 +774,20 @@ private fun CardBody(
  */
 @Composable
 private fun NoticeBody(content: WhisperContent.Notice, secondary: Color, onOpenLink: (String) -> Unit) {
+    val pointerSelectsText = !LocalPointerSource.current.isTouchLike
     Column(
         modifier = Modifier.padding(start = Spacing.Cozy, end = Spacing.Cozy, top = Spacing.Tight),
         verticalArrangement = Arrangement.spacedBy(Spacing.Hair),
     ) {
-        if (content.title.isNotBlank()) {
-            Text(text = content.title, style = MaterialTheme.typography.bodyLarge)
+        val textBlock: @Composable () -> Unit = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.Hair)) {
+                if (content.title.isNotBlank()) {
+                    Text(text = content.title, style = MaterialTheme.typography.bodyLarge)
+                }
+                Text(text = content.text, style = MaterialTheme.typography.bodyMedium, color = secondary)
+            }
         }
-        Text(text = content.text, style = MaterialTheme.typography.bodyMedium, color = secondary)
+        if (pointerSelectsText) SelectionContainer(content = textBlock) else textBlock()
         if (content.jumpUrl.isNotBlank()) {
             TextButton(onClick = { onOpenLink(content.jumpUrl) }) {
                 Text(content.jumpText.ifBlank { stringResource(Res.string.whisper_notice_open) })

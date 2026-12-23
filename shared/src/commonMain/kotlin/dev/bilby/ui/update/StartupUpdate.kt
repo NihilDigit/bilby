@@ -1,5 +1,8 @@
 package dev.bilby.ui.update
 
+import androidx.compose.foundation.text.selection.SelectionContainer
+import dev.bilby.ui.components.LocalPointerSource
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -172,10 +175,14 @@ fun UpdateDialog(
                             .verticalScroll(notesScroll)
                             .padding(Spacing.Cozy),
                     ) {
-                        MarkdownText(
-                            text = update.notes.ifBlank { stringResource(Res.string.update_dialog_no_notes) },
-                            stopAtHeadings = DownloadPageSections,
-                        )
+                        val pointerSelectsNotes = !LocalPointerSource.current.isTouchLike
+                        val notesBody: @Composable () -> Unit = {
+                            MarkdownText(
+                                text = update.notes.ifBlank { stringResource(Res.string.update_dialog_no_notes) },
+                                stopAtHeadings = DownloadPageSections,
+                            )
+                        }
+                        if (pointerSelectsNotes) SelectionContainer(content = notesBody) else notesBody()
                     }
                 }
                 Box(

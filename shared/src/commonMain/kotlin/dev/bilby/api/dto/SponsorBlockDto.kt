@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 
 /**
  * `GET /api/skipSegments` 的响应体(BSponsorBlock,B 站生态用的与 YouTube SponsorBlock
- * 同构的第三方协议,服务端默认 https://www.bsbsb.top)。
+ * 同构的第三方协议,服务端默认 https://bsb.prts.cc)。
  *
  * 字段形状照抄 PiliPlus 的现成实现(读证,不是靠公开文档猜的):
  * - 请求参数 videoID/cid 见 PiliPlus/lib/http/sponsor_block.dart:56-67。

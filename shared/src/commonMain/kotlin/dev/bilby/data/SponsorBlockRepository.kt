@@ -21,8 +21,7 @@ data class SponsorSegment(
 /**
  * BSponsorBlock 片段查询。接口形状照抄 PiliPlus 的现成实现——
  * `GET {server}/api/skipSegments?videoID=<bvid>&cid=<cid>`,server 默认
- * https://www.bsbsb.top(PiliPlus/lib/http/sponsor_block.dart:56-75、
- * PiliPlus/lib/http/constants.dart:14)。
+ * https://bsb.prts.cc(原默认域名 https://www.bsbsb.top 已停服)。
  *
  * 不走 BiliClient:这是发给第三方社区服务端的请求,BiliClient 会自动带上 B 站的
  * Cookie/Referer/WBI 签名,那一套东西第三方服务端既不认也不需要——带过去纯粹是把

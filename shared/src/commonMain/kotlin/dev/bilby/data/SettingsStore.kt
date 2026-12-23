@@ -380,7 +380,7 @@ class SettingsStore(private val store: DataStore<Preferences>) {
         SponsorBlockPrefs(
             enabled = p[KEY_SB_ENABLED] ?: true,
             categories = p[KEY_SB_CATEGORIES] ?: DEFAULT_SB_CATEGORIES,
-            serverUrl = p[KEY_SB_SERVER]?.takeIf { it.isNotBlank() } ?: DEFAULT_SB_SERVER,
+            serverUrl = resolveSponsorBlockServer(p[KEY_SB_SERVER]),
         )
     }
 
@@ -985,7 +985,26 @@ class SettingsStore(private val store: DataStore<Preferences>) {
         private fun danmakuFrameRateOf(name: String?): DanmakuFrameRateCap =
             DanmakuFrameRateCap.entries.firstOrNull { it.name == name } ?: DanmakuFrameRateCap.DISPLAY
 
-        const val DEFAULT_SB_SERVER = "https://www.bsbsb.top"
+        const val DEFAULT_SB_SERVER = "https://bsb.prts.cc"
+
+        private val RETIRED_SB_SERVERS = setOf(
+            "https://www.bsbsb.top",
+            "https://bsbsb.top",
+            "http://www.bsbsb.top",
+            "http://bsbsb.top",
+        )
+
+        /**
+         * 旧版本只要改过 SponsorBlock 开关或分类，就会把当时的默认地址一起写进 DataStore。
+         * 原默认服 `bsbsb.top` 停服后，读取时将已退役的旧默认域名自动迁移到新默认地址，
+         * 用户自行配置的其他第三方或自建服务器地址保持不动。
+         */
+        internal fun resolveSponsorBlockServer(stored: String?): String {
+            val trimmed = stored?.trim().orEmpty()
+            if (trimmed.isEmpty()) return DEFAULT_SB_SERVER
+            val normalized = trimmed.trimEnd('/').lowercase()
+            return if (normalized in RETIRED_SB_SERVERS) DEFAULT_SB_SERVER else trimmed
+        }
 
         /**
          * 默认跳过哪些类别。只含"跳过整段不会丢内容"的四类,和 BSponsorBlock 浏览器扩展的

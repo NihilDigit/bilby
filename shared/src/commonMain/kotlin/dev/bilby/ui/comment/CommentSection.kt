@@ -37,6 +37,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Reply
@@ -129,6 +130,7 @@ import dev.bilby.ui.theme.BilbyTheme
 import dev.bilby.ui.theme.Dimens
 import dev.bilby.ui.theme.Spacing
 import dev.bilby.ui.theme.interactiveCard
+import dev.bilby.ui.theme.noHoverCombinedClickable
 import dev.bilby.ui.theme.rememberReducedMotion
 import dev.bilby.ui.theme.tabular
 import java.time.Instant
@@ -832,7 +834,7 @@ private fun CommentContextMenu(
  */
 @Composable
 private fun Modifier.replyOnClick(comment: CommentItem, actions: CommentRowActions): Modifier =
-    combinedClickable(
+    noHoverCombinedClickable(
         role = Role.Button,
         onClickLabel = stringResource(Res.string.comment_reply),
         onClick = { actions.onReply(comment) },
@@ -864,7 +866,6 @@ private fun CommentRow(
         pinned = pinned,
         threadAuthorMid = threadAuthorMid,
         headerEndInset = RootHeaderEndInset,
-        hoverColor = MaterialTheme.colorScheme.surfaceContainerLow,
         cardShape = MaterialTheme.shapes.medium,
         contentPadding = PaddingValues(
             start = Spacing.Comfortable,
@@ -887,13 +888,13 @@ private fun CommentEntry(
     pinned: Boolean,
     threadAuthorMid: Long,
     headerEndInset: Dp,
-    hoverColor: Color,
     cardShape: Shape,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
     replies: (@Composable () -> Unit)? = null,
 ) {
     var viewerIndex by remember { mutableStateOf<Int?>(null) }
+    val pointerSelectsText = !LocalPointerSource.current.isTouchLike
 
     CommentContextMenu(comment = comment, actions = actions, modifier = modifier) {
         Column(
@@ -902,10 +903,11 @@ private fun CommentEntry(
                 .interactiveCard(
                     shape = cardShape,
                     baseColor = Color.Transparent,
-                    hoverColor = hoverColor,
                     enableScale = false,
                 )
-                .replyOnClick(comment, actions)
+                // 桌面指针模式下评论正文交给 SelectionContainer 原生划选,不再由整行点击抢占正文事件;
+                // 回复改走头部回复按钮与右键菜单。触屏端仍保持整行点按回复、长按选词。
+                .then(if (pointerSelectsText) Modifier else Modifier.replyOnClick(comment, actions))
                 .padding(contentPadding),
         ) {
             Row(
@@ -949,16 +951,23 @@ private fun CommentEntry(
                     top = Spacing.Hair,
                 ),
             ) {
-                CommentText(
-                    message = comment.message,
-                    emotes = comment.emotes,
-                    mentions = comment.mentions,
-                    style = bodyStyle,
-                    links = comment.links,
-                    onSeek = actions.onSeek,
-                    onUserClick = actions.onUserClick,
-                    onOpenLink = actions.onOpenLink,
-                )
+                val commentBody: @Composable () -> Unit = {
+                    CommentText(
+                        message = comment.message,
+                        emotes = comment.emotes,
+                        mentions = comment.mentions,
+                        style = bodyStyle,
+                        links = comment.links,
+                        onSeek = actions.onSeek,
+                        onUserClick = actions.onUserClick,
+                        onOpenLink = actions.onOpenLink,
+                    )
+                }
+                if (pointerSelectsText) {
+                    SelectionContainer(content = commentBody)
+                } else {
+                    commentBody()
+                }
                 if (comment.pictureUrls.isNotEmpty()) {
                     PictureGrid(
                         urls = comment.pictureUrls,
@@ -1181,6 +1190,7 @@ private fun CommentHeaderActions(
     /** 右端再往里收多少。主楼传 [RootHeaderEndInset],见那里。 */
     endInset: Dp = 0.dp,
 ) {
+    val showReplyButton = !LocalPointerSource.current.isTouchLike
     Row(
         modifier = modifier
             .compactTouchHeight(HeaderActionsVisualHeight)
@@ -1189,6 +1199,7 @@ private fun CommentHeaderActions(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         LikeButton(comment = comment, onLike = actions.onLike)
+        if (showReplyButton) ReplyButton(onReply = { actions.onReply(comment) })
         if (actions.canDelete(comment)) DeleteButton(onDelete = { actions.onDelete(comment.rpid) })
     }
 }
@@ -1218,6 +1229,18 @@ private fun LikeButton(comment: CommentItem, onLike: (Long) -> Unit) {
             Spacer(Modifier.width(ButtonDefaults.ExtraSmallIconSpacing))
             Text(text = "${comment.likeCount}", style = MaterialTheme.typography.labelMedium.tabular)
         }
+    }
+}
+
+@Composable
+private fun ReplyButton(onReply: () -> Unit) {
+    IconButton(onClick = onReply) {
+        Icon(
+            Icons.AutoMirrored.Outlined.Reply,
+            contentDescription = stringResource(Res.string.comment_reply),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(IconButtonDefaults.extraSmallIconSize),
+        )
     }
 }
 
@@ -1374,7 +1397,6 @@ private fun SubReplyRow(
         pinned = false,
         threadAuthorMid = rootAuthorMid,
         headerEndInset = 0.dp,
-        hoverColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         cardShape = MaterialTheme.shapes.small,
         contentPadding = PaddingValues(horizontal = Spacing.Cozy, vertical = Spacing.Tight),
     )

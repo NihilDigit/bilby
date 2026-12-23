@@ -395,10 +395,13 @@ fun SeekBar(
                     val from = (segment.startMillis.toFloat() / duration).coerceIn(0f, 1f)
                     val to = (segment.endMillis.toFloat() / duration).coerceIn(0f, 1f)
                     if (to <= from) return@forEach
+                    val segStart = if (wavy && fraction > 0f) maxOf(x(from), restStart) else x(from)
+                    val segEnd = x(to)
+                    if (segEnd <= segStart) return@forEach
                     drawLine(
                         color = segment.color,
-                        start = Offset(x(from), trackY),
-                        end = Offset(x(to), trackY),
+                        start = Offset(segStart, trackY),
+                        end = Offset(segEnd, trackY),
                         strokeWidth = trackPx,
                         // 方头:圆头会让相邻的两段之间露出一道底色,看着像有缝隙。
                         cap = StrokeCap.Butt,

@@ -61,6 +61,7 @@ import dev.bilby.ui.rememberCaptionSlot
 import dev.bilby.ui.theme.Dimens
 import dev.bilby.ui.theme.Spacing
 import dev.bilby.ui.theme.interactiveCard
+import dev.bilby.ui.theme.noHoverClickable
 import dev.bilby.ui.theme.tabular
 import dev.bilby.ui.windowDragArea
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -508,9 +509,8 @@ private fun CollectionContinueBanner(
             .interactiveCard(
                 shape = MaterialTheme.shapes.large,
                 baseColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                hoverColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             )
-            .clickable(role = Role.Button, onClick = onClick)
+            .noHoverClickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = Spacing.Comfortable, vertical = Spacing.Cozy),
     ) {
         Box(

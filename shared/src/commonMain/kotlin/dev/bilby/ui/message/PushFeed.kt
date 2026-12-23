@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.Layout
@@ -16,6 +17,7 @@ import androidx.compose.ui.unit.Constraints
 import dev.bilby.ui.components.BilbyTooltip
 import dev.bilby.ui.components.BiliRichText
 import dev.bilby.ui.components.ListScrollbar
+import dev.bilby.ui.components.LocalPointerSource
 import dev.bilby.ui.components.VideoCover
 import dev.bilby.ui.components.listCoverWidthFor
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -163,19 +165,23 @@ private fun PushRow(item: PushItem, onClick: () -> Unit, onOpenLink: (String) ->
                 )
                 // UP 主附的那句话是引用,用一个有底色的块认,不用左侧竖条(风格指南 §2.3c)。
                 if (push.note.isNotEmpty()) {
+                    val pointerSelectsText = !LocalPointerSource.current.isTouchLike
                     Surface(
                         shape = MaterialTheme.shapes.small,
                         color = MaterialTheme.colorScheme.surfaceContainer,
                         modifier = Modifier.padding(top = Spacing.Hair),
                     ) {
-                        BiliRichText(
-                            spans = push.note,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            onLinkClick = onOpenLink,
-                            onMentionClick = {},
-                            modifier = Modifier.padding(horizontal = Spacing.Tight, vertical = Spacing.Hair),
-                        )
+                        val noteBody: @Composable () -> Unit = {
+                            BiliRichText(
+                                spans = push.note,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                onLinkClick = onOpenLink,
+                                onMentionClick = {},
+                                modifier = Modifier.padding(horizontal = Spacing.Tight, vertical = Spacing.Hair),
+                            )
+                        }
+                        if (pointerSelectsText) SelectionContainer(content = noteBody) else noteBody()
                     }
                 }
             }

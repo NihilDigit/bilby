@@ -72,6 +72,7 @@ import dev.bilby.ui.components.Avatar
 import dev.bilby.ui.components.formatCount
 import dev.bilby.ui.components.BiliAsyncImage
 import dev.bilby.ui.components.ContextMenuBox
+import dev.bilby.ui.components.LocalPointerSource
 import dev.bilby.ui.components.CoverCornerRadius
 import dev.bilby.ui.components.ImageViewer
 import dev.bilby.ui.components.ListCover
@@ -88,6 +89,8 @@ import dev.bilby.ui.formatRelativeTime
 import dev.bilby.ui.theme.Dimens
 import dev.bilby.ui.theme.Spacing
 import dev.bilby.ui.theme.interactiveCard
+import dev.bilby.ui.theme.noHoverClickable
+import dev.bilby.ui.theme.noHoverCombinedClickable
 import dev.bilby.ui.theme.tabular
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
@@ -163,17 +166,12 @@ fun DynamicCardView(
         contained -> MaterialTheme.colorScheme.surfaceContainer
         else -> Color.Transparent
     }
-    val hoverColor = when {
-        nested -> MaterialTheme.colorScheme.surfaceContainerHighest
-        contained -> MaterialTheme.colorScheme.surfaceContainerHigh
-        else -> MaterialTheme.colorScheme.surfaceContainerLow
-    }
 
     val cardBody: @Composable (Modifier) -> Unit = { surfaceModifier ->
         Surface(
             // 一条动态是一张 contained 卡片,**卡片自己带容器,不由调用方套一层**:关注动态页和
             // 空间页各套过一份,底色、圆角、边距三处都对不齐,同一条动态在两页里不是一个样子。
-            // openCard 非空时底色交由 interactiveCard 平滑插值,Surface 取透明避免盖住悬停色。
+            // openCard 非空时底色交由 interactiveCard 承载,Surface 取透明避免重复绘制。
             color = if (openCard != null) Color.Transparent else baseColor,
             contentColor = MaterialTheme.colorScheme.onSurface,
             shape = cardShape,
@@ -277,10 +275,9 @@ fun DynamicCardView(
                         .interactiveCard(
                             shape = cardShape,
                             baseColor = baseColor,
-                            hoverColor = hoverColor,
                             enableScale = false,
                         )
-                        .clickable(role = Role.Button, onClick = openCard)
+                        .noHoverClickable(role = Role.Button, onClick = openCard)
                 } else {
                     Modifier
                 },
@@ -364,9 +361,8 @@ fun DynamicCardView(
                         .interactiveCard(
                             shape = cardShape,
                             baseColor = baseColor,
-                            hoverColor = hoverColor,
                         )
-                        .clickable(role = Role.Button, onClick = openCard)
+                        .noHoverClickable(role = Role.Button, onClick = openCard)
                 } else {
                     Modifier
                 },
@@ -401,9 +397,8 @@ fun DynamicCardView(
                         .interactiveCard(
                             shape = cardShape,
                             baseColor = baseColor,
-                            hoverColor = hoverColor,
                         )
-                        .combinedClickable(
+                        .noHoverCombinedClickable(
                             role = Role.Button,
                             onClick = openCard,
                             onLongClickLabel = menuLabel,
@@ -669,9 +664,10 @@ private fun DynamicText(
 ) {
     var expanded by remember(card.id) { mutableStateOf(false) }
     val collapsed = card.textIsSummary && !expanded
+    val pointerSelectsText = selectableText || !LocalPointerSource.current.isTouchLike
 
-    // 正文里的链接与 @提及走 `LinkAnnotation`,只消费落在那一截上的点击;普通文字的点击照常
-    // 透传到所在卡片(外层动态卡或内层被转发卡)的容器上。详情页桌面端可开启文本直接划选。
+    // 正文里的链接与 @提及走 `LinkAnnotation`,只消费落在那一截上的点击;桌面指针模式下默认开启
+    // 局部文本划选,不跨 LazyColumn 行,同时保留卡片其余区域的点击打开详情。
     if (card.text.isNotEmpty()) {
         val richText: @Composable () -> Unit = {
             BiliRichText(
@@ -682,7 +678,7 @@ private fun DynamicText(
                 maxLines = if (collapsed) DynamicTextMaxLines else Int.MAX_VALUE,
             )
         }
-        if (selectableText) {
+        if (pointerSelectsText) {
             SelectionContainer { richText() }
         } else {
             richText()
@@ -1028,9 +1024,8 @@ private fun SideBySideCard(
                         .interactiveCard(
                             shape = block.shape,
                             baseColor = block.color,
-                            hoverColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                         )
-                        .clickable(role = Role.Button, onClick = onClick)
+                        .noHoverClickable(role = Role.Button, onClick = onClick)
                 } else {
                     Modifier
                 },
@@ -1140,9 +1135,8 @@ private fun ReserveRow(
                         .interactiveCard(
                             shape = block.shape,
                             baseColor = block.color,
-                            hoverColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                         )
-                        .clickable(role = Role.Button, onClick = open)
+                        .noHoverClickable(role = Role.Button, onClick = open)
                 } else {
                     Modifier
                 },

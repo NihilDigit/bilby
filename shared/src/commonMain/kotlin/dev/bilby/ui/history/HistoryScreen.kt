@@ -99,7 +99,11 @@ data class HistoryUiState(
  *
  * 分页照 [HistoryRepository] 的游标语义:每页把服务端给的 `max`/`view_at` 原样带下去。
  */
-class HistoryViewModel(private val repository: HistoryRepository) : ViewModel() {
+class HistoryViewModel(
+    private val repository: HistoryRepository,
+    /** 专注模式下按白名单 UP 的 mid 过滤历史记录；null 表示展示全部。 */
+    private val allowedUpMids: Set<Long>? = null,
+) : ViewModel() {
 
     private val _state = MutableStateFlow(HistoryUiState())
     val state: StateFlow<HistoryUiState> = _state.asStateFlow()
@@ -196,48 +200,96 @@ class HistoryViewModel(private val repository: HistoryRepository) : ViewModel() 
         loadJob = viewModelScope.launch {
             try {
                 if (appliedKeyword.isNotBlank()) {
-                    when (val result = repository.search(appliedKeyword, nextSearchPage)) {
-                        is BiliResult.Ok -> {
-                            if (gen != generation) return@launch
-                            searchPage = nextSearchPage
-                            _state.update {
-                                it.copy(
-                                    items = if (replace || nextSearchPage == 1) {
-                                        result.value.items.distinctBy { item -> item.oid }
-                                    } else {
-                                        it.items.appendDistinctBy(result.value.items) { item -> item.oid }
-                                    },
-                                    hasMore = result.value.hasMore,
-                                )
+                    var page = nextSearchPage
+                    val firstBatch = replace || nextSearchPage == 1
+                    var accumulated = emptyList<HistoryItem>()
+                    var pageHasMore = true
+                    var hops = 0
+                    while (true) {
+                        when (val result = repository.search(appliedKeyword, page)) {
+                            is BiliResult.Ok -> {
+                                if (gen != generation) return@launch
+                                searchPage = page
+                                pageHasMore = result.value.hasMore
+                                val filtered = result.value.items.filterAllowed()
+                                accumulated = if (accumulated.isEmpty()) {
+                                    filtered.distinctBy { item -> item.oid }
+                                } else {
+                                    accumulated.appendDistinctBy(filtered) { item -> item.oid }
+                                }
+                                hops++
+                                // 白名单过滤可能把单页筛空，自动多翻几页直至拿到匹配项或到底。
+                                if (allowedUpMids != null && accumulated.isEmpty() && pageHasMore && hops < MAX_FILTER_HOPS) {
+                                    page++
+                                    continue
+                                }
+                                _state.update {
+                                    it.copy(
+                                        items = if (firstBatch) {
+                                            accumulated
+                                        } else {
+                                            it.items.appendDistinctBy(accumulated) { item -> item.oid }
+                                        },
+                                        hasMore = pageHasMore,
+                                    )
+                                }
+                                break
+                            }
+
+                            else -> {
+                                if (gen == generation) _state.update { it.copy(error = result.errorTextRes("搜索历史记录")) }
+                                break
                             }
                         }
-
-                        else -> if (gen == generation) _state.update { it.copy(error = result.errorTextRes("搜索历史记录")) }
                     }
                 } else {
-                    when (val result = repository.loadPage(current.cursorMax, current.cursorViewAt)) {
-                        is BiliResult.Ok -> {
-                            if (gen != generation) return@launch
-                            _state.update {
-                                it.copy(
-                                    // 读 it 而不是协程外那份 current 快照:并发刷新时不能把旧列表
-                                    // 重新拼回去。
-                                    //
-                                    // 按 oid 去重是必需的:同一个视频重复观看在历史里本来就会再出现一条,
-                                    // 游标翻页时上一页的条目会跟着漂到下一页。
-                                    items = if (replace) {
-                                        result.value.items.distinctBy { item -> item.oid }
-                                    } else {
-                                        it.items.appendDistinctBy(result.value.items) { item -> item.oid }
-                                    },
-                                    cursorMax = result.value.nextMax,
-                                    cursorViewAt = result.value.nextViewAt,
-                                    hasMore = !result.value.isEnd,
-                                )
+                    var cursorMax = current.cursorMax
+                    var cursorViewAt = current.cursorViewAt
+                    var accumulated = emptyList<HistoryItem>()
+                    var isEnd = false
+                    var hops = 0
+                    while (true) {
+                        when (val result = repository.loadPage(cursorMax, cursorViewAt)) {
+                            is BiliResult.Ok -> {
+                                if (gen != generation) return@launch
+                                cursorMax = result.value.nextMax
+                                cursorViewAt = result.value.nextViewAt
+                                isEnd = result.value.isEnd
+                                val filtered = result.value.items.filterAllowed()
+                                accumulated = if (accumulated.isEmpty()) {
+                                    filtered.distinctBy { item -> item.oid }
+                                } else {
+                                    accumulated.appendDistinctBy(filtered) { item -> item.oid }
+                                }
+                                hops++
+                                if (allowedUpMids != null && accumulated.isEmpty() && !isEnd && hops < MAX_FILTER_HOPS) {
+                                    continue
+                                }
+                                _state.update {
+                                    it.copy(
+                                        // 读 it 而不是协程外那份 current 快照:并发刷新时不能把旧列表
+                                        // 重新拼回去。
+                                        //
+                                        // 按 oid 去重是必需的:同一个视频重复观看在历史里本来就会再出现一条,
+                                        // 游标翻页时上一页的条目会跟着漂到下一页。
+                                        items = if (replace) {
+                                            accumulated
+                                        } else {
+                                            it.items.appendDistinctBy(accumulated) { item -> item.oid }
+                                        },
+                                        cursorMax = cursorMax,
+                                        cursorViewAt = cursorViewAt,
+                                        hasMore = !isEnd,
+                                    )
+                                }
+                                break
+                            }
+
+                            else -> {
+                                if (gen == generation) _state.update { it.copy(error = result.errorTextRes("历史记录列表")) }
+                                break
                             }
                         }
-
-                        else -> if (gen == generation) _state.update { it.copy(error = result.errorTextRes("历史记录列表")) }
                     }
                 }
             } finally {
@@ -310,6 +362,15 @@ class HistoryViewModel(private val repository: HistoryRepository) : ViewModel() 
         generation++
         loadJob?.cancel()
         _state.update { it.copy(loading = false, appending = false, refreshing = false) }
+    }
+
+    private fun List<HistoryItem>.filterAllowed(): List<HistoryItem> {
+        val mids = allowedUpMids ?: return this
+        return if (mids.isEmpty()) emptyList() else filter { it.upMid in mids }
+    }
+
+    private companion object {
+        const val MAX_FILTER_HOPS = 8
     }
 }
 

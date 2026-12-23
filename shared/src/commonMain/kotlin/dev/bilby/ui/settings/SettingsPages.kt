@@ -1,5 +1,8 @@
 package dev.bilby.ui.settings
 
+import androidx.compose.foundation.text.selection.SelectionContainer
+import dev.bilby.ui.components.LocalPointerSource
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.expandVertically
@@ -1691,13 +1694,17 @@ private fun AboutCard(
                 }
                 Spacer(modifier = Modifier.width(Spacing.Comfortable))
                 Column(modifier = Modifier.weight(1f)) {
+                    val pointerSelectsVersion = !LocalPointerSource.current.isTouchLike
                     Text(AppName, style = MaterialTheme.typography.titleLargeEmphasized)
-                    Text(
-                        text = "${stringResource(Res.string.settings_version)} " +
-                            "${AppBuild.versionName} (${AppBuild.applicationId})",
-                        style = MaterialTheme.typography.bodyMedium.tabular,
-                        color = colors.onSurfaceVariant,
-                    )
+                    val versionText: @Composable () -> Unit = {
+                        Text(
+                            text = "${stringResource(Res.string.settings_version)} " +
+                                "${AppBuild.versionName} (${AppBuild.applicationId})",
+                            style = MaterialTheme.typography.bodyMedium.tabular,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    if (pointerSelectsVersion) SelectionContainer(content = versionText) else versionText()
                     if (update != null) UpdateStatusLine(update)
                 }
             }

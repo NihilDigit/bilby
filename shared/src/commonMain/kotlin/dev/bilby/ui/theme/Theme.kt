@@ -1,22 +1,34 @@
 package dev.bilby.ui.theme
 
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.interaction.HoverInteraction
+import androidx.compose.foundation.interaction.Interaction
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material.ripple.RippleAlpha
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MotionScheme
+import androidx.compose.material3.RippleConfiguration
 import androidx.compose.material3.Surface
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ProvidedValue
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.node.DelegatableNode
 import dev.bilby.data.AppearancePrefs
 import dev.bilby.data.MotionStyle
 import dev.bilby.data.ThemeMode
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.filterNot
 
 /**
  * 评论正文里 @提及 和链接的颜色。它不在 [androidx.compose.material3.ColorScheme] 的角色表里
@@ -80,13 +92,17 @@ fun BilbyTheme(
         typography = BilbyTypography,
         shapes = BilbyShapes,
     ) {
-        CompositionLocalProvider(
-            LocalMentionColor provides if (darkTheme) FixedColors.MentionDark else FixedColors.MentionLight,
-            LocalPlayerColorScheme provides schemes.dark,
-            LocalIsDarkTheme provides darkTheme,
-            LocalPlatformReducedMotion provides platformReduced,
-            LocalReducedMotion provides reducedMotion,
-        ) {
+        val themeLocals = buildList<ProvidedValue<*>> {
+            add(LocalMentionColor provides if (darkTheme) FixedColors.MentionDark else FixedColors.MentionLight)
+            add(LocalPlayerColorScheme provides schemes.dark)
+            add(LocalIsDarkTheme provides darkTheme)
+            add(LocalPlatformReducedMotion provides platformReduced)
+            add(LocalReducedMotion provides reducedMotion)
+            if (platformUsesStandardMotion) {
+                add(LocalRippleConfiguration provides DesktopRippleConfiguration)
+            }
+        }.toTypedArray()
+        CompositionLocalProvider(*themeLocals) {
             // MaterialTheme 只给配色方案,不设 LocalContentColor —— 它的默认值是纯黑,
             // 真正把内容色设成 onSurface 的是 Surface。没有这层的话,任何没被 Scaffold
             // 包住的界面都会在深色背景上写黑字。这个坑踩过一次。
@@ -161,10 +177,48 @@ fun PlayerTheme(content: @Composable () -> Unit) {
         typography = MaterialTheme.typography,
         shapes = MaterialTheme.shapes,
     ) {
-        CompositionLocalProvider(
-            LocalMentionColor provides FixedColors.MentionDark,
-            LocalContentColor provides colorScheme.onSurface,
-            content = content,
-        )
+        val playerLocals = buildList<ProvidedValue<*>> {
+            add(LocalMentionColor provides FixedColors.MentionDark)
+            add(LocalContentColor provides colorScheme.onSurface)
+            if (platformUsesStandardMotion) {
+                add(LocalRippleConfiguration provides DesktopRippleConfiguration)
+            }
+        }.toTypedArray()
+        CompositionLocalProvider(*playerLocals, content = content)
     }
+}
+
+/**
+ * 桌面端小控件（按钮、导航项、菜单、紧凑列表行）的克制悬停透明度：
+ * M3 默认 `hoveredAlpha = 0.08f` 在键鼠持续指向时偏重，压低至 `0.04f` 保持轻量可辨。
+ */
+private val DesktopRippleConfiguration = RippleConfiguration(
+    rippleAlpha = RippleAlpha(
+        draggedAlpha = 0.16f,
+        focusedAlpha = 0.10f,
+        hoveredAlpha = 0.04f,
+        pressedAlpha = 0.10f,
+    ),
+)
+
+private class NoHoverInteractionSource(
+    private val delegate: InteractionSource,
+) : InteractionSource {
+    override val interactions: Flow<Interaction> =
+        delegate.interactions.filterNot { it is HoverInteraction }
+}
+
+/**
+ * 与主题 [ripple] 同源、但忽略鼠标悬停态的 [IndicationNodeFactory]。
+ * 用于大面积内容卡片与阅读流条目（视频卡片/行、动态卡、评论行、收藏夹/合集/书架卡等）：
+ * 点击仍保留按压水波纹与键盘焦点反馈，但鼠标划过或停驻阅读时不产生半透明灰蒙层。
+ */
+object NoHoverRipple : IndicationNodeFactory {
+    private val delegate: IndicationNodeFactory = ripple()
+
+    override fun create(interactionSource: InteractionSource): DelegatableNode =
+        delegate.create(NoHoverInteractionSource(interactionSource))
+
+    override fun hashCode(): Int = delegate.hashCode()
+    override fun equals(other: Any?): Boolean = other === this
 }

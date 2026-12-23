@@ -24,6 +24,13 @@ import java.lang.foreign.ValueLayout.JAVA_SHORT_UNALIGNED
 import java.lang.invoke.MethodHandle
 import java.lang.invoke.MethodHandles
 import java.lang.invoke.MethodType
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.nio.file.Path
+import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
@@ -68,6 +75,15 @@ private class WindowsSmtcBridge(private val playback: DesktopPlaybackHost) {
     private val executor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "bilby-smtc").apply { isDaemon = true }
     }
+    private val coverExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "bilby-smtc-cover").apply { isDaemon = true }
+    }
+    private val httpClient: HttpClient by lazy {
+        HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(6))
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .build()
+    }
 
     private var smtc: MemorySegment = MemorySegment.NULL
     private var updater: MemorySegment = MemorySegment.NULL
@@ -83,6 +99,8 @@ private class WindowsSmtcBridge(private val playback: DesktopPlaybackHost) {
     private var lastCanNext: Boolean? = null
     private var lastTitle: String? = null
     private var lastArtist: String? = null
+    private var lastCoverUrl: String? = null
+    private var coverGeneration: Long = 0L
     private var pendingState: AudioPlaybackUiState? = null
 
     fun attach(hwnd: Long) {
@@ -125,6 +143,7 @@ private class WindowsSmtcBridge(private val playback: DesktopPlaybackHost) {
         }.onFailure { latch.countDown() }
         runCatching { latch.await(2, TimeUnit.SECONDS) }
         executor.shutdown()
+        coverExecutor.shutdownNow()
     }
 
     private fun initOnWorker(hwnd: Long) {
@@ -213,13 +232,15 @@ private class WindowsSmtcBridge(private val playback: DesktopPlaybackHost) {
                 putInt(smtc, SLOT_SMTC_PUT_PLAYBACK_STATUS, MEDIA_STATUS_CLOSED)
                 lastStatus = MEDIA_STATUS_CLOSED
             }
-            if (updater != MemorySegment.NULL && (lastTitle != null || lastArtist != null)) {
+            if (updater != MemorySegment.NULL && (lastTitle != null || lastArtist != null || lastCoverUrl != null)) {
                 val clearAll = vtableCall(updater, SLOT_UPDATER_CLEAR_ALL, FunctionDescriptor.of(JAVA_INT, ADDRESS))
                 clearAll.invokeExact(updater) as Int
                 val update = vtableCall(updater, SLOT_UPDATER_UPDATE, FunctionDescriptor.of(JAVA_INT, ADDRESS))
                 update.invokeExact(updater) as Int
                 lastTitle = null
                 lastArtist = null
+                lastCoverUrl = null
+                coverGeneration++
             }
             return
         }
@@ -247,30 +268,166 @@ private class WindowsSmtcBridge(private val playback: DesktopPlaybackHost) {
 
         val title = activeNow.title
         val artist = activeNow.subtitle
-        if (updater != MemorySegment.NULL && (title != lastTitle || artist != lastArtist)) {
+        val coverUrl = normalizeCoverUrl(activeNow.coverUrl)
+        val metaChanged = title != lastTitle || artist != lastArtist
+        val coverChanged = coverUrl != lastCoverUrl
+        if (updater != MemorySegment.NULL && (metaChanged || coverChanged)) {
             Arena.ofConfined().use { local ->
                 putInt(updater, SLOT_UPDATER_PUT_TYPE, MEDIA_TYPE_MUSIC)
-                val outMusic = local.allocate(ADDRESS)
-                val getMusic = vtableCall(
-                    updater,
-                    SLOT_UPDATER_GET_MUSIC_PROPS,
-                    FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS),
-                )
-                if ((getMusic.invokeExact(updater, outMusic) as Int) >= 0) {
-                    val music = outMusic.get(ADDRESS, 0L)
-                    if (music != MemorySegment.NULL) {
-                        try {
-                            putHString(native, local, music, SLOT_MUSIC_PUT_TITLE, title)
-                            putHString(native, local, music, SLOT_MUSIC_PUT_ARTIST, artist)
-                        } finally {
-                            releaseCom(music)
+                if (metaChanged) {
+                    val outMusic = local.allocate(ADDRESS)
+                    val getMusic = vtableCall(
+                        updater,
+                        SLOT_UPDATER_GET_MUSIC_PROPS,
+                        FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS),
+                    )
+                    if ((getMusic.invokeExact(updater, outMusic) as Int) >= 0) {
+                        val music = outMusic.get(ADDRESS, 0L)
+                        if (music != MemorySegment.NULL) {
+                            try {
+                                putHString(native, local, music, SLOT_MUSIC_PUT_TITLE, title)
+                                putHString(native, local, music, SLOT_MUSIC_PUT_ARTIST, artist)
+                            } finally {
+                                releaseCom(music)
+                            }
                         }
+                    }
+                    lastTitle = title
+                    lastArtist = artist
+                }
+                if (coverChanged) {
+                    // 切歌时先清掉旧封面，避免新封面下载完成前继续显示上一条视频的图。
+                    putPointer(updater, SLOT_UPDATER_PUT_THUMBNAIL, MemorySegment.NULL)
+                    lastCoverUrl = coverUrl
+                    val generation = ++coverGeneration
+                    if (coverUrl.isNotEmpty()) {
+                        fetchCoverAsync(coverUrl, generation)
                     }
                 }
                 val update = vtableCall(updater, SLOT_UPDATER_UPDATE, FunctionDescriptor.of(JAVA_INT, ADDRESS))
                 update.invokeExact(updater) as Int
-                lastTitle = title
-                lastArtist = artist
+            }
+        }
+    }
+
+    private fun fetchCoverAsync(url: String, generation: Long) {
+        runCatching {
+            coverExecutor.execute {
+                if (closed) return@execute
+                val bytes = loadCoverBytes(url) ?: return@execute
+                if (bytes.isEmpty() || closed) return@execute
+                runCatching {
+                    executor.execute {
+                        if (closed || !initialized || updater == MemorySegment.NULL) return@execute
+                        if (generation != coverGeneration || url != lastCoverUrl) return@execute
+                        runCatching { applyThumbnailOnWorker(bytes) }
+                            .onFailure { BiliLog.w("SMTC 封面写入失败", it) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun loadCoverBytes(url: String): ByteArray? = runCatching {
+        val localPath = when {
+            url.startsWith("file://", ignoreCase = true) -> Path.of(URI.create(url))
+            !url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true) ->
+                Path.of(url).takeIf { Files.isRegularFile(it) }
+            else -> null
+        }
+        if (localPath != null) {
+            val size = Files.size(localPath)
+            if (size <= 0L || size > MAX_COVER_BYTES) return null
+            return Files.readAllBytes(localPath)
+        }
+        val request = HttpRequest.newBuilder(URI.create(url))
+            .timeout(Duration.ofSeconds(8))
+            .header("Referer", BILI_REFERER)
+            .header("User-Agent", BILI_USER_AGENT)
+            .GET()
+            .build()
+        val response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray())
+        if (response.statusCode() !in 200..299) return null
+        val body = response.body()
+        body.takeIf { it.isNotEmpty() && it.size <= MAX_COVER_BYTES }
+    }.onFailure {
+        BiliLog.w("SMTC 封面下载失败: $url", it)
+    }.getOrNull()
+
+    private fun applyThumbnailOnWorker(bytes: ByteArray) {
+        val native = SmtcNative ?: return
+        val thumbNative = SmtcThumbnailNative ?: return
+        Arena.ofConfined().use { local ->
+            val hGlobal = thumbNative.globalAlloc.invokeExact(GMEM_MOVEABLE, bytes.size.toLong()) as MemorySegment
+            if (hGlobal == MemorySegment.NULL) return
+            var streamOwnedByIStream = false
+            var pIStream = MemorySegment.NULL
+            var pRas = MemorySegment.NULL
+            var pRef = MemorySegment.NULL
+            try {
+                val locked = thumbNative.globalLock.invokeExact(hGlobal) as MemorySegment
+                if (locked == MemorySegment.NULL) return
+                try {
+                    MemorySegment.copy(bytes, 0, locked.reinterpret(bytes.size.toLong()), JAVA_BYTE, 0L, bytes.size)
+                } finally {
+                    thumbNative.globalUnlock.invokeExact(hGlobal) as Int
+                }
+
+                val outIStream = local.allocate(ADDRESS)
+                val hrStream = thumbNative.createStreamOnHGlobal.invokeExact(hGlobal, 1, outIStream) as Int
+                if (hrStream < 0) return
+                streamOwnedByIStream = true
+                pIStream = outIStream.get(ADDRESS, 0L)
+                if (pIStream == MemorySegment.NULL) return
+
+                val iidRas = local.guid(IID_IRANDOM_ACCESS_STREAM)
+                val outRas = local.allocate(ADDRESS)
+                val hrRas = thumbNative.createRandomAccessStreamOverStream.invokeExact(
+                    pIStream,
+                    BSOS_DEFAULT,
+                    iidRas,
+                    outRas,
+                ) as Int
+                if (hrRas < 0) return
+                pRas = outRas.get(ADDRESS, 0L)
+                if (pRas == MemorySegment.NULL) return
+
+                val classHstr = native.createHString(local, RUNTIME_CLASS_RAS_REF) ?: return
+                try {
+                    val iidStatics = local.guid(IID_IRANDOM_ACCESS_STREAM_REF_STATICS)
+                    val outStatics = local.allocate(ADDRESS)
+                    val hrStatics = native.roGetActivationFactory.invokeExact(classHstr, iidStatics, outStatics) as Int
+                    if (hrStatics < 0) return
+                    val statics = outStatics.get(ADDRESS, 0L)
+                    if (statics == MemorySegment.NULL) return
+                    try {
+                        val outRef = local.allocate(ADDRESS)
+                        val createFromStream = vtableCall(
+                            statics,
+                            SLOT_RAS_REF_CREATE_FROM_STREAM,
+                            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS),
+                        )
+                        val hrRef = createFromStream.invokeExact(statics, pRas, outRef) as Int
+                        if (hrRef < 0) return
+                        pRef = outRef.get(ADDRESS, 0L)
+                    } finally {
+                        releaseCom(statics)
+                    }
+                } finally {
+                    native.windowsDeleteString.invokeExact(classHstr) as Int
+                }
+
+                if (pRef == MemorySegment.NULL) return
+                putPointer(updater, SLOT_UPDATER_PUT_THUMBNAIL, pRef)
+                val update = vtableCall(updater, SLOT_UPDATER_UPDATE, FunctionDescriptor.of(JAVA_INT, ADDRESS))
+                update.invokeExact(updater) as Int
+            } finally {
+                if (pRef != MemorySegment.NULL) releaseCom(pRef)
+                if (pRas != MemorySegment.NULL) releaseCom(pRas)
+                if (pIStream != MemorySegment.NULL) releaseCom(pIStream)
+                if (!streamOwnedByIStream) {
+                    thumbNative.globalFree.invokeExact(hGlobal) as MemorySegment
+                }
             }
         }
     }
@@ -525,6 +682,64 @@ private fun putInt(instance: MemorySegment, slot: Int, value: Int) {
     fn.invokeExact(instance, value) as Int
 }
 
+private fun putPointer(instance: MemorySegment, slot: Int, value: MemorySegment) {
+    val fn = vtableCall(instance, slot, FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS))
+    fn.invokeExact(instance, value) as Int
+}
+
+private fun normalizeCoverUrl(raw: String): String {
+    val trimmed = raw.trim()
+    return when {
+        trimmed.startsWith("//") -> "https:$trimmed"
+        trimmed.startsWith("http://", ignoreCase = true) -> "https://${trimmed.substring(7)}"
+        else -> trimmed
+    }
+}
+
+private class SmtcThumbnailLibs(
+    val globalAlloc: MethodHandle,
+    val globalLock: MethodHandle,
+    val globalUnlock: MethodHandle,
+    val globalFree: MethodHandle,
+    val createStreamOnHGlobal: MethodHandle,
+    val createRandomAccessStreamOverStream: MethodHandle,
+)
+
+private val SmtcThumbnailNative: SmtcThumbnailLibs? by lazy {
+    runCatching {
+        val linker = Linker.nativeLinker()
+        val kernel32 = SymbolLookup.libraryLookup("kernel32", Arena.global())
+        val ole32 = SymbolLookup.libraryLookup("ole32", Arena.global())
+        val shcore = SymbolLookup.libraryLookup("shcore", Arena.global())
+        SmtcThumbnailLibs(
+            globalAlloc = linker.downcallHandle(
+                kernel32.find("GlobalAlloc").orElseThrow(),
+                FunctionDescriptor.of(ADDRESS, JAVA_INT, JAVA_LONG),
+            ),
+            globalLock = linker.downcallHandle(
+                kernel32.find("GlobalLock").orElseThrow(),
+                FunctionDescriptor.of(ADDRESS, ADDRESS),
+            ),
+            globalUnlock = linker.downcallHandle(
+                kernel32.find("GlobalUnlock").orElseThrow(),
+                FunctionDescriptor.of(JAVA_INT, ADDRESS),
+            ),
+            globalFree = linker.downcallHandle(
+                kernel32.find("GlobalFree").orElseThrow(),
+                FunctionDescriptor.of(ADDRESS, ADDRESS),
+            ),
+            createStreamOnHGlobal = linker.downcallHandle(
+                ole32.find("CreateStreamOnHGlobal").orElseThrow(),
+                FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS),
+            ),
+            createRandomAccessStreamOverStream = linker.downcallHandle(
+                shcore.find("CreateRandomAccessStreamOverStream").orElseThrow(),
+                FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, ADDRESS),
+            ),
+        )
+    }.onFailure { BiliLog.w("加载 SMTC 封面原生库失败,封面同步已停用", it) }.getOrNull()
+}
+
 private fun putHString(native: SmtcCombase, arena: Arena, instance: MemorySegment, slot: Int, value: String) {
     val hstr = native.createHString(arena, value) ?: MemorySegment.NULL
     try {
@@ -560,11 +775,14 @@ private val isWindowsOs: Boolean =
     System.getProperty("os.name").orEmpty().contains("Windows", ignoreCase = true)
 
 private const val RUNTIME_CLASS_SMTC = "Windows.Media.SystemMediaTransportControls"
+private const val RUNTIME_CLASS_RAS_REF = "Windows.Storage.Streams.RandomAccessStreamReference"
 private const val IID_IUNKNOWN = "00000000-0000-0000-c000-000000000046"
 private const val IID_IAGILE_OBJECT = "94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90"
 private const val IID_SMTC_INTEROP = "ddb0472d-c911-4a1f-86d9-dc3d71a95f5a"
 private const val IID_SMTC = "99fa3ff4-1742-42a6-902e-087d41f965ec"
 private const val IID_BUTTON_PRESSED_HANDLER = "0557e996-7b23-5bae-aa81-ea0d671143a4"
+private const val IID_IRANDOM_ACCESS_STREAM = "905a0fe1-bc53-11df-8c49-001e4fc686da"
+private const val IID_IRANDOM_ACCESS_STREAM_REF_STATICS = "857309dc-3fbf-4e7d-986f-ef3b1a07a964"
 
 private const val S_OK = 0
 private const val E_NOINTERFACE = -0x7fffbffe // 0x80004002
@@ -588,9 +806,18 @@ private const val SLOT_SMTC_ADD_BUTTON_PRESSED = 32
 private const val SLOT_SMTC_REMOVE_BUTTON_PRESSED = 33
 
 private const val SLOT_UPDATER_PUT_TYPE = 7
+private const val SLOT_UPDATER_PUT_THUMBNAIL = 11
 private const val SLOT_UPDATER_GET_MUSIC_PROPS = 12
 private const val SLOT_UPDATER_CLEAR_ALL = 16
 private const val SLOT_UPDATER_UPDATE = 17
+
+private const val SLOT_RAS_REF_CREATE_FROM_STREAM = 8
+
+private const val GMEM_MOVEABLE = 0x0002
+private const val BSOS_DEFAULT = 0
+private const val MAX_COVER_BYTES = 4 * 1024 * 1024
+private const val BILI_REFERER = "https://www.bilibili.com/"
+private const val BILI_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 
 private const val SLOT_MUSIC_PUT_TITLE = 7
 private const val SLOT_MUSIC_PUT_ARTIST = 11

@@ -256,6 +256,7 @@ fun main(args: Array<String>) {
             val pageRefreshRegistry = remember { PageRefreshRegistry() }
             PixelAlignedContentEffect(window)
             WindowsSmtcEffect(window, platform.playback)
+            WindowsTaskbarControlsEffect(window, platform.playback)
             val systemActions = remember { DesktopSystemActions(languageStore, container.biliClient) }
             // 启动参数、二次启动转发与窗口拖放共用这一条外部链接入口。
             val incomingLink = remember { MutableStateFlow(args.firstNotNullOfOrNull(::extractIncomingLink)) }

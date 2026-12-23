@@ -1,5 +1,7 @@
 package dev.bilby.ui.live
 
+import androidx.compose.foundation.text.selection.SelectionContainer
+
 import dev.bilby.ui.BackHandler
 import dev.bilby.ui.CaptionDragHeight
 import dev.bilby.ui.CaptionLeadWithDrag
@@ -1661,6 +1663,7 @@ private fun SuperChatSummaryCard(
             }
         },
     ) { openMenu ->
+        val pointerSelectsText = onCardClick == null && !LocalPointerSource.current.isTouchLike
         Surface(
             color = palette.container,
             contentColor = palette.onContainer,
@@ -1668,7 +1671,7 @@ private fun SuperChatSummaryCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(
-                    if (onCardClick == null && scMenuItems.isNotEmpty()) {
+                    if (onCardClick == null && !pointerSelectsText && scMenuItems.isNotEmpty()) {
                         Modifier
                             .semantics {
                                 onLongClick(label = menuLabel) {
@@ -1705,11 +1708,14 @@ private fun SuperChatSummaryCard(
                         color = palette.onContainer,
                     )
                 }
-                Text(
-                    text = sc.message,
-                    style = MaterialTheme.typography.bodyMediumEmphasized,
-                    color = palette.onContainer,
-                )
+                val scText: @Composable () -> Unit = {
+                    Text(
+                        text = sc.message,
+                        style = MaterialTheme.typography.bodyMediumEmphasized,
+                        color = palette.onContainer,
+                    )
+                }
+                if (pointerSelectsText) SelectionContainer(content = scText) else scText()
                 endTimeSeconds?.let { expiry ->
                     SuperChatCountdown(endTimeSeconds = expiry, contentColor = palette.onContainer)
                 }

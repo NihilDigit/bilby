@@ -70,6 +70,7 @@ import dev.bilby.stringResource
 import dev.bilby.ui.theme.Dimens
 import dev.bilby.ui.theme.Spacing
 import dev.bilby.ui.theme.interactiveCard
+import dev.bilby.ui.theme.noHoverCombinedClickable
 import dev.bilby.ui.theme.tabular
 import org.jetbrains.compose.resources.StringResource
 
@@ -416,9 +417,8 @@ private fun TraceCard(item: TraceItem, onClick: () -> Unit, modifier: Modifier =
                 .interactiveCard(
                     shape = MaterialTheme.shapes.medium,
                     baseColor = Color.Transparent,
-                    hoverColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 )
-                .combinedClickable(
+                .noHoverCombinedClickable(
                     role = Role.Button,
                     onClick = onClick,
                     onLongClick = openMenu,

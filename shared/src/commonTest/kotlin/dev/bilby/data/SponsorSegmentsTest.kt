@@ -77,6 +77,18 @@ class SponsorSegmentsTest {
         assertEquals(listOf(50_000L), segments.map { it.startMillis })
     }
 
+    @Test
+    fun `旧默认服务器自动迁移到新地址，自定义地址保持不变`() {
+        assertEquals(SettingsStore.DEFAULT_SB_SERVER, SettingsStore.resolveSponsorBlockServer(null))
+        assertEquals(SettingsStore.DEFAULT_SB_SERVER, SettingsStore.resolveSponsorBlockServer("   "))
+        assertEquals(SettingsStore.DEFAULT_SB_SERVER, SettingsStore.resolveSponsorBlockServer("https://www.bsbsb.top"))
+        assertEquals(SettingsStore.DEFAULT_SB_SERVER, SettingsStore.resolveSponsorBlockServer("https://bsbsb.top/"))
+        assertEquals(
+            "https://bsb.mugendaimewtype.com",
+            SettingsStore.resolveSponsorBlockServer("https://bsb.mugendaimewtype.com"),
+        )
+    }
+
     private fun dto(start: Double, end: Double, actionType: String? = "skip") =
         SponsorBlockSegmentDto(
             category = "sponsor",

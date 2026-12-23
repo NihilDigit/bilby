@@ -448,10 +448,12 @@ fun VideoTabs(
         val onCommentsTab = pagerState.currentPage == VideoTabComments
         var stripWidth by remember { mutableStateOf(0.dp) }
         val hasDesktopCaption = LocalWindowCaption.current != null
-        val hoistRefreshToTabBar = !showDanmakuCapsule && onRefreshComments != null
+        val desktopCaptionRoomy = !hasDesktopCaption || stripWidth >= 560.dp
+        val hoistRefreshToTabBar = !showDanmakuCapsule && onRefreshComments != null && desktopCaptionRoomy
         val hoistSortToTabBar = !showDanmakuCapsule &&
             commentHeaderAction != null &&
-            (!hasDesktopCaption || stripWidth == 0.dp || stripWidth >= TabBarInlineSortMinWidth)
+            desktopCaptionRoomy &&
+            (!hasDesktopCaption || stripWidth >= TabBarInlineSortMinWidth)
         if (!showDanmakuCapsule) {
             val captionSlot = rememberCaptionSlot(
                 dragGap = if (hoistSortToTabBar && onCommentsTab) Spacing.Hair else null,
@@ -482,7 +484,7 @@ fun VideoTabs(
                         pagerState = pagerState,
                         onSelect = { index -> scope.launch { pagerState.animateScrollToPage(index) } },
                     )
-                    if (onCommentsTab && onRefreshComments != null) {
+                    if (hoistRefreshToTabBar && onCommentsTab && onRefreshComments != null) {
                         TopBarRefreshButton(
                             refreshing = commentsRefreshing,
                             onRefresh = onRefreshComments,
@@ -1391,7 +1393,6 @@ private fun UpRow(
                     .interactiveCard(
                         shape = MaterialTheme.shapes.medium,
                         baseColor = Color.Transparent,
-                        hoverColor = MaterialTheme.colorScheme.surfaceContainer,
                     ),
                 menu = { close ->
                     var cursor = 0
@@ -1476,7 +1477,6 @@ private fun UpRow(
                             .interactiveCard(
                                 shape = MaterialTheme.shapes.small,
                                 baseColor = Color.Transparent,
-                                hoverColor = MaterialTheme.colorScheme.surfaceContainer,
                             ),
                         menu = { close ->
                             var cursor = 0
@@ -1577,6 +1577,7 @@ private fun TitleBlock(
     modifier: Modifier = Modifier,
 ) {
     val isTouch = LocalPointerSource.current.isTouchLike
+    val pointerSelectsTitle = !isTouch
     val pointerSelectsText = expanded && !isTouch
 
     val copyText = rememberCopyAction()
@@ -1610,7 +1611,7 @@ private fun TitleBlock(
             (if (detail.title.isNotBlank()) 1 else 0)
 
         ContextMenuBox(
-            onClick = if (pointerSelectsText) null else onToggle,
+            onClick = if (pointerSelectsTitle) null else onToggle,
             menuLabel = menuLabel,
             modifier = Modifier
                 .fillMaxWidth()
@@ -1661,7 +1662,7 @@ private fun TitleBlock(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (pointerSelectsText) {
+            if (pointerSelectsTitle) {
                 SelectionContainer(content = titleNode)
             } else {
                 titleNode()
@@ -1898,7 +1899,6 @@ private fun TagToken(tag: VideoTag, onClick: (() -> Unit)?) {
             modifier = Modifier.interactiveCard(
                 shape = CircleShape,
                 baseColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                hoverColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             ),
             menu = { close ->
                 DropdownMenuItem(

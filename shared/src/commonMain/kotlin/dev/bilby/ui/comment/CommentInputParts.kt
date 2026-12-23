@@ -164,7 +164,6 @@ internal fun CommentPromptBar(
             .interactiveCard(
                 shape = CircleShape,
                 baseColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                hoverColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                 enableScale = false,
             )
             .clickable(role = Role.Button, onClick = onOpenKeyboard)

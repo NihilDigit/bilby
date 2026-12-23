@@ -45,6 +45,8 @@ import dev.bilby.ui.theme.Dimens
 import dev.bilby.ui.theme.FixedColors
 import dev.bilby.ui.theme.Spacing
 import dev.bilby.ui.theme.interactiveCard
+import dev.bilby.ui.theme.noHoverClickable
+import dev.bilby.ui.theme.noHoverCombinedClickable
 import dev.bilby.ui.theme.tabular
 
 /**
@@ -160,10 +162,9 @@ fun FavFolderRow(
             .interactiveCard(
                 shape = MaterialTheme.shapes.large,
                 baseColor = Color.Transparent,
-                hoverColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 enableScale = false,
             )
-            .combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick)
+            .noHoverCombinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = Spacing.Comfortable, vertical = Spacing.Tight),
         horizontalArrangement = Arrangement.spacedBy(Spacing.Cozy),
         verticalAlignment = Alignment.CenterVertically,
@@ -230,9 +231,8 @@ fun FavFolderGridCard(
             .interactiveCard(
                 shape = MaterialTheme.shapes.large,
                 baseColor = colorScheme.surfaceContainer,
-                hoverColor = lerp(colorScheme.surfaceContainer, colorScheme.surfaceContainerHigh, 0.6f),
             )
-            .combinedClickable(
+            .noHoverCombinedClickable(
                 role = Role.Button,
                 onClick = onClick,
                 onLongClick = onLongClick,
@@ -289,9 +289,8 @@ fun FavFolderCard(folder: FavFolderDetail, onClick: () -> Unit, modifier: Modifi
             .interactiveCard(
                 shape = MaterialTheme.shapes.large,
                 baseColor = colorScheme.surfaceContainer,
-                hoverColor = lerp(colorScheme.surfaceContainer, colorScheme.surfaceContainerHigh, 0.65f),
             )
-            .clickable(role = Role.Button, onClick = onClick)
+            .noHoverClickable(role = Role.Button, onClick = onClick)
             .padding(Spacing.Tight),
         verticalArrangement = Arrangement.spacedBy(Spacing.Hair),
     ) {

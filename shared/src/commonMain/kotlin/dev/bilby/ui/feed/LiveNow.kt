@@ -73,7 +73,6 @@ fun LiveNowSlot(
             .interactiveCard(
                 shape = MaterialTheme.shapes.medium,
                 baseColor = Color.Transparent,
-                hoverColor = colors.surfaceContainerLow,
             )
             .clickable(role = Role.Button, onClick = onClick)
             .padding(

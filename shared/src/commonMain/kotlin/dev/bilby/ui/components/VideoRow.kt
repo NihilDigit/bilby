@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import dev.bilby.ui.theme.Dimens
 import dev.bilby.ui.theme.Spacing
 import dev.bilby.ui.theme.interactiveCard
+import dev.bilby.ui.theme.noHoverCombinedClickable
 import dev.bilby.ui.theme.tabular
 
 /**
@@ -115,7 +116,7 @@ fun VideoRow(
     Layout(
         modifier = modifier
             .fillMaxWidth()
-            .combinedClickable(
+            .noHoverCombinedClickable(
                 enabled = enabled,
                 role = Role.Button,
                 onClick = onClick,
@@ -368,7 +369,7 @@ private val GridOverflowMinFooterHeight = 32.dp
  * - 标题固定占满两行(`minLines = 2`),让同一横排卡片的元信息基线严格对齐。
  * - 元信息行可选展示 20dp 头像与可点击 UP 名,与发布时间之间以 [MetaSeparator] 分隔(禁用中点),
  *   下接播放/弹幕等宽计数与行尾 [overflow] 槽位。
- * - 外层通过非消费式的 [interactiveCard] 提供平滑悬停底色(`surfaceContainerLow`、`shapes.large`、8dp 内边距)。
+ * - 外层通过非消费式的 [interactiveCard] 提供按压微缩反馈(`shapes.large`、8dp 内边距)，桌面悬停不对整卡底色染色。
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -393,10 +394,9 @@ fun VideoGridCard(
             .interactiveCard(
                 shape = MaterialTheme.shapes.large,
                 baseColor = Color.Transparent,
-                hoverColor = if (enabled) MaterialTheme.colorScheme.surfaceContainerLow else Color.Transparent,
                 enableScale = enabled,
             )
-            .combinedClickable(
+            .noHoverCombinedClickable(
                 enabled = enabled,
                 role = Role.Button,
                 onClick = onClick,

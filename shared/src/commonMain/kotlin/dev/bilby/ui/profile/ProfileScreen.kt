@@ -898,7 +898,6 @@ private fun AccountSegment(
         .interactiveCard(
             shape = shape,
             baseColor = colorScheme.surfaceContainer,
-            hoverColor = colorScheme.surfaceContainerHigh,
         )
         .clickable(
             interactionSource = interactionSource,
@@ -1127,7 +1126,6 @@ private fun ShelfTitle(
                         .interactiveCard(
                             shape = MaterialTheme.shapes.small,
                             baseColor = Color.Transparent,
-                            hoverColor = MaterialTheme.colorScheme.surfaceContainerLow,
                             enableScale = false,
                         )
                         .clickable(role = Role.Button, onClick = onSeeAll)

@@ -1047,7 +1047,6 @@ private fun OpenUidRow(mid: Long, onClick: () -> Unit) {
             .interactiveCard(
                 shape = MaterialTheme.shapes.large,
                 baseColor = MaterialTheme.colorScheme.secondaryContainer,
-                hoverColor = MaterialTheme.colorScheme.primaryContainer,
             ),
     ) {
         Row(
@@ -1239,7 +1238,6 @@ private fun HistoryChip(
             .interactiveCard(
                 shape = MaterialTheme.shapes.small,
                 baseColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                hoverColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             )
             .combinedClickable(
                 role = Role.Button,

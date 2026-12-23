@@ -1,5 +1,8 @@
 package dev.bilby.ui.live
 
+import androidx.compose.foundation.text.selection.SelectionContainer
+import dev.bilby.ui.components.LocalPointerSource
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -207,26 +210,34 @@ private fun DanmakuRow(item: LiveFeedItem.Danmaku, onUserClick: (Long) -> Unit, 
             }
         },
     ) { openMenu ->
+        val pointerSelectsText = !LocalPointerSource.current.isTouchLike
         Surface(
             color = containerColor,
             shape = MaterialTheme.shapes.small,
-            modifier = Modifier
-                .semantics {
-                    onLongClick(label = menuLabel) {
-                        openMenu()
-                        true
+            modifier = if (pointerSelectsText) {
+                Modifier
+            } else {
+                Modifier
+                    .semantics {
+                        onLongClick(label = menuLabel) {
+                            openMenu()
+                            true
+                        }
                     }
-                }
-                .pointerInput(openMenu) {
-                    detectTapGestures(onLongPress = { openMenu() })
-                },
+                    .pointerInput(openMenu) {
+                        detectTapGestures(onLongPress = { openMenu() })
+                    }
+            },
         ) {
-            Text(
-                text = text,
-                style = style,
-                inlineContent = inlineContent,
-                modifier = Modifier.padding(horizontal = Spacing.Tight, vertical = Spacing.Hair),
-            )
+            val danmakuText: @Composable () -> Unit = {
+                Text(
+                    text = text,
+                    style = style,
+                    inlineContent = inlineContent,
+                    modifier = Modifier.padding(horizontal = Spacing.Tight, vertical = Spacing.Hair),
+                )
+            }
+            if (pointerSelectsText) SelectionContainer(content = danmakuText) else danmakuText()
         }
     }
 }
@@ -275,21 +286,29 @@ private fun SuperChatRow(item: LiveFeedItem.SuperChat, onUserClick: (Long) -> Un
             }
         },
     ) { openMenu ->
+        val pointerSelectsText = !LocalPointerSource.current.isTouchLike
         Surface(
             color = palette.container,
             contentColor = palette.onContainer,
             shape = MaterialTheme.shapes.medium,
             modifier = Modifier
                 .fillMaxWidth()
-                .semantics {
-                    onLongClick(label = menuLabel) {
-                        openMenu()
-                        true
-                    }
-                }
-                .pointerInput(openMenu) {
-                    detectTapGestures(onLongPress = { openMenu() })
-                },
+                .then(
+                    if (pointerSelectsText) {
+                        Modifier
+                    } else {
+                        Modifier
+                            .semantics {
+                                onLongClick(label = menuLabel) {
+                                    openMenu()
+                                    true
+                                }
+                            }
+                            .pointerInput(openMenu) {
+                                detectTapGestures(onLongPress = { openMenu() })
+                            }
+                    },
+                ),
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = Spacing.Cozy, vertical = Spacing.Tight),
@@ -314,14 +333,17 @@ private fun SuperChatRow(item: LiveFeedItem.SuperChat, onUserClick: (Long) -> Un
                         color = palette.onContainer,
                     )
                 }
-                Text(
-                    text = sc.message,
-                    // 同字号换 token,行高和布局都不动。醒目留言相对周围的弹幕正是 M3 说的
-                    // "highlighted moment",而放大字号会把行高一起改掉,整条流跟着跳。
-                    style = MaterialTheme.typography.bodyMediumEmphasized,
-                    textDecoration = if (item.removed) TextDecoration.LineThrough else null,
-                    color = palette.onContainer,
-                )
+                val scBody: @Composable () -> Unit = {
+                    Text(
+                        text = sc.message,
+                        // 同字号换 token,行高和布局都不动。醒目留言相对周围的弹幕正是 M3 说的
+                        // "highlighted moment",而放大字号会把行高一起改掉,整条流跟着跳。
+                        style = MaterialTheme.typography.bodyMediumEmphasized,
+                        textDecoration = if (item.removed) TextDecoration.LineThrough else null,
+                        color = palette.onContainer,
+                    )
+                }
+                if (pointerSelectsText) SelectionContainer(content = scBody) else scBody()
             }
         }
     }

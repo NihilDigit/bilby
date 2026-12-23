@@ -620,7 +620,7 @@ private fun BilbyApp(
     }
 
     fun isDestinationAllowed(key: NavKey, mids: Set<Long>): Boolean = when (key) {
-        Home, Offline, Settings -> true
+        Home, Offline, History, Settings -> true
         is SettingsPage -> true
         is Space -> key.mid in mids
         is CollectionContents -> key.mid in mids
@@ -716,7 +716,7 @@ private fun BilbyApp(
             } else {
                 val mids = currentAllowedMids
                 when (key) {
-                    Home, Offline, Settings -> pushConfirmed(key)
+                    Home, Offline, History, Settings -> pushConfirmed(key)
                     is SettingsPage -> pushConfirmed(key)
                     is LiveRoom -> showNightBlocked(blockedUnavailableText)
                     is Space -> if (key.mid in mids) pushConfirmed(key) else showNightBlocked(blockedUpText)
@@ -1431,6 +1431,7 @@ private fun BilbyApp(
                                     push(Video(bvid))
                                 },
                                 onOpenSpace = { push(Space(it)) },
+                                onOpenHistory = { push(History) },
                                 onOpenOffline = { push(Offline) },
                                 onOpenSettings = openSettings,
                                 onTempExit = {
@@ -1523,11 +1524,20 @@ private fun BilbyApp(
                 }
             }
             entry<History> {
+                val historyAllowedMids = if (nightEngaged) {
+                    activeAllowedUps.map { it.mid }.toSet()
+                } else {
+                    null
+                }
                 DesktopIslandFrame {
                     CutoutSafe {
                         HistoryRoute(
                             container = container,
-                            onVideoClick = { push(Video(it)) },
+                            allowedUpMids = historyAllowedMids,
+                            onVideoClick = { bvid, upMid ->
+                                if (upMid > 0L) resolvedAuthors.putIfAbsent(bvid, setOf(upMid))
+                                push(Video(bvid))
+                            },
                             onUpClick = { push(Space(it)) },
                             onBack = { backStack.removeLastOrNull() },
                         )
@@ -2487,7 +2497,6 @@ private fun RootRailAccountHeader(
                         .interactiveCard(
                             shape = CircleShape,
                             baseColor = Color.Transparent,
-                            hoverColor = colorScheme.surfaceContainerHigh,
                         ),
                 ) { _ ->
                     Box(
@@ -2709,7 +2718,6 @@ private fun RootRailUtilityItem(
                     .interactiveCard(
                         shape = CircleShape,
                         baseColor = Color.Transparent,
-                        hoverColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     ),
             ) {
                 icon()
@@ -3501,12 +3509,19 @@ private fun rememberSettingsViewModel(container: AppContainer): SettingsViewMode
 @Composable
 private fun HistoryRoute(
     container: AppContainer,
-    onVideoClick: (String) -> Unit,
+    allowedUpMids: Set<Long>? = null,
+    onVideoClick: (bvid: String, upMid: Long) -> Unit,
     onUpClick: (Long) -> Unit,
     onBack: () -> Unit,
 ) {
+    val filterKey = remember(allowedUpMids) {
+        allowedUpMids?.sorted()?.joinToString(prefix = "night-history:", separator = ",") ?: "history"
+    }
     val vm: HistoryViewModel = viewModel(
-        factory = viewModelFactory { initializer { HistoryViewModel(container.historyRepository) } },
+        key = filterKey,
+        factory = viewModelFactory {
+            initializer { HistoryViewModel(container.historyRepository, allowedUpMids) }
+        },
     )
     val state by vm.state.collectAsStateWithLifecycle()
 
@@ -3683,7 +3698,7 @@ private fun HistoryRoute(
         }
         HistoryScreen(
             state = state,
-            onItemClick = { onVideoClick(it.bvid) },
+            onItemClick = { onVideoClick(it.bvid, it.upMid) },
             onLoadMore = vm::loadMore,
             onRetry = vm::retry,
             onRefresh = vm::refresh,
@@ -4483,6 +4498,7 @@ private fun NightModeHomeRoute(
     onPlayDraftQueue: (String?) -> Unit,
     onVideoClick: (bvid: String, upMid: Long) -> Unit,
     onOpenSpace: (Long) -> Unit,
+    onOpenHistory: () -> Unit,
     onOpenOffline: () -> Unit,
     onOpenSettings: () -> Unit,
     onTempExit: () -> Unit,
@@ -4517,6 +4533,7 @@ private fun NightModeHomeRoute(
         onAddToView = vm::addToView,
         onClearToViewNotice = vm::clearToViewNotice,
         onOpenSpace = onOpenSpace,
+        onOpenHistory = onOpenHistory,
         onOpenOffline = onOpenOffline,
         onOpenSettings = onOpenSettings,
         onTempExit = onTempExit,
