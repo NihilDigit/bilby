@@ -204,7 +204,9 @@ import dev.bilby.BvidCodec
 import dev.bilby.ui.comment.CommentThreadRoute
 import dev.bilby.ui.comment.CommentUiState
 import dev.bilby.ui.comment.CommentViewModel
+import dev.bilby.data.CollectedSeason
 import dev.bilby.data.FavFolderDetail
+import dev.bilby.data.LibrarySectionId
 import dev.bilby.data.LocalEmoteRepository
 import dev.bilby.data.NightWindowStatus
 import dev.bilby.data.PlayerPrefs
@@ -219,6 +221,8 @@ import dev.bilby.offline.OfflineStatus
 import dev.bilby.player.QueueItem
 import androidx.compose.material.icons.outlined.Add
 import dev.bilby.data.FavVideo
+import dev.bilby.ui.fav.CollectedSeasonsScreen
+import dev.bilby.ui.fav.CollectedSeasonsViewModel
 import dev.bilby.ui.fav.FavFolderTopBar
 import dev.bilby.ui.fav.FavFolderScreen
 import dev.bilby.ui.fav.FavFolderViewModel
@@ -516,6 +520,12 @@ private fun BilbyApp(
     }
     val activeAllowedUps = (nightStatus as? NightWindowStatus.Active)?.allowedUps.orEmpty()
     val allowedMids = remember(activeAllowedUps) { activeAllowedUps.mapTo(HashSet()) { it.mid } }
+    val allowedFavFolderIds = remember(nightStatus) {
+        (nightStatus as? NightWindowStatus.Active)?.allowedFavFolderIds.orEmpty()
+    }
+    val allowedSeasonIds = remember(nightStatus) {
+        (nightStatus as? NightWindowStatus.Active)?.allowedSeasonIds.orEmpty()
+    }
     var nightEngaged by remember { mutableStateOf(nightStatus is NightWindowStatus.Active) }
     var showScheduleRulePicker by rememberSaveable { mutableStateOf(false) }
 
@@ -536,6 +546,7 @@ private fun BilbyApp(
         val subDestination: NavKey? = when (navigationPrefs.startupPage) {
             StartupDestination.ToView -> ToViewList
             StartupDestination.FavFolders -> FavFolders
+            StartupDestination.CollectedSeasons -> CollectedSeasons
             StartupDestination.History -> History
             StartupDestination.Offline -> Offline
             StartupDestination.Feed,
@@ -554,6 +565,8 @@ private fun BilbyApp(
     val appAudioState by playback.state.collectAsStateWithLifecycle()
     val resolvedAuthors = remember { mutableStateMapOf<String, Set<Long>>() }
     val offlineVerified = remember { mutableStateMapOf<String, Boolean>() }
+    /** 定时白名单期间经由白名单收藏夹或订阅合集合法打开/入队的稿件 bvid，防止队列删排 detached 后误拦截。 */
+    val whitelistedContextBvids = remember { mutableStateMapOf<String, Boolean>() }
 
     var deferredForBvid by remember { mutableStateOf<String?>(null) }
     var sawDeferredCurrent by remember { mutableStateOf(false) }
@@ -561,6 +574,8 @@ private fun BilbyApp(
 
     val currentNightEngaged by rememberUpdatedState(nightEngaged)
     val currentAllowedMids by rememberUpdatedState(allowedMids)
+    val currentAllowedFavFolderIds by rememberUpdatedState(allowedFavFolderIds)
+    val currentAllowedSeasonIds by rememberUpdatedState(allowedSeasonIds)
     val currentNightStatus by rememberUpdatedState(nightStatus)
     val currentAudioState by rememberUpdatedState(appAudioState)
 
@@ -598,42 +613,65 @@ private fun BilbyApp(
             video.bvid
         }
 
-    fun isVideoAllowed(video: Video, mids: Set<Long>): Boolean {
+    fun isVideoAllowed(
+        video: Video,
+        mids: Set<Long>,
+        favIds: Set<Long>,
+        seasonIds: Set<Long>,
+    ): Boolean {
         val bvid = activeVideoBvid(video)
         if (offlineVerified[bvid] == true) return true
+        if (whitelistedContextBvids[bvid] == true) return true
         val frameDetached = currentAudioState.queue?.frameId == video.frame &&
             currentAudioState.queue?.detached == true
         if (video.context is QueueContext.Offline && !frameDetached) return true
+        if (!frameDetached) {
+            when (val ctx = video.context) {
+                is QueueContext.FavFolder -> if (ctx.mediaId in favIds) return true
+                is QueueContext.Collection -> if (ctx.mid in mids || (ctx.isSeason && ctx.id in seasonIds)) return true
+                is QueueContext.UpArchive -> if (ctx.mid in mids) return true
+                else -> Unit
+            }
+        }
         resolvedAuthors[bvid]?.let { authors ->
             return authors.any { it in mids }
         }
         if (frameDetached) return false
         return when (val ctx = video.context) {
-            is QueueContext.UpArchive -> ctx.mid in mids
-            is QueueContext.Collection -> ctx.mid in mids
             is QueueContext.Custom -> ctx.items.isNotEmpty() && ctx.items.all { entry ->
                 offlineVerified[entry.bvid] == true ||
+                    whitelistedContextBvids[entry.bvid] == true ||
                     resolvedAuthors[entry.bvid]?.any { it in mids } == true
             }
             else -> false
         }
     }
 
-    fun isDestinationAllowed(key: NavKey, mids: Set<Long>): Boolean = when (key) {
+    fun isDestinationAllowed(
+        key: NavKey,
+        mids: Set<Long>,
+        favIds: Set<Long>,
+        seasonIds: Set<Long>,
+    ): Boolean = when (key) {
         Home, Offline, History, Settings -> true
         is SettingsPage -> true
         is Space -> key.mid in mids
-        is CollectionContents -> key.mid in mids
-        is Video -> isVideoAllowed(key, mids)
+        is FavFolderContents -> key.mediaId in favIds
+        is CollectionContents -> key.mid in mids || (key.isSeason && key.id in seasonIds)
+        is Video -> isVideoAllowed(key, mids, favIds, seasonIds)
         else -> false
     }
 
-    fun pruneBackStackForNightMode(mids: Set<Long>) {
+    fun pruneBackStackForNightMode(
+        mids: Set<Long>,
+        favIds: Set<Long> = currentAllowedFavFolderIds,
+        seasonIds: Set<Long> = currentAllowedSeasonIds,
+    ) {
         var stoppedSourceRemoved = false
         val activeFrameId = currentAudioState.queue?.frameId
         for (index in backStack.lastIndex downTo 1) {
             val entry = backStack[index]
-            if (!isDestinationAllowed(entry, mids)) {
+            if (!isDestinationAllowed(entry, mids, favIds, seasonIds)) {
                 if (entry is LiveRoom) stoppedSourceRemoved = true
                 if (entry is Video && entry.frame == activeFrameId) stoppedSourceRemoved = true
                 backStack.removeAt(index)
@@ -715,18 +753,39 @@ private fun BilbyApp(
                 pushConfirmed(key)
             } else {
                 val mids = currentAllowedMids
+                val favIds = currentAllowedFavFolderIds
+                val seasonIds = currentAllowedSeasonIds
                 when (key) {
                     Home, Offline, History, Settings -> pushConfirmed(key)
                     is SettingsPage -> pushConfirmed(key)
                     is LiveRoom -> showNightBlocked(blockedUnavailableText)
                     is Space -> if (key.mid in mids) pushConfirmed(key) else showNightBlocked(blockedUpText)
-                    is CollectionContents -> if (key.mid in mids) pushConfirmed(key) else showNightBlocked(blockedUpText)
+                    is FavFolderContents -> if (key.mediaId in favIds) pushConfirmed(key) else showNightBlocked(blockedUnavailableText)
+                    is CollectionContents ->
+                        if (key.mid in mids || (key.isSeason && key.id in seasonIds)) {
+                            pushConfirmed(key)
+                        } else {
+                            showNightBlocked(blockedUpText)
+                        }
                     is Video -> {
                         val ctx = key.context
                         when {
                             ctx is QueueContext.Offline -> pushConfirmed(key)
+                            ctx is QueueContext.FavFolder ->
+                                if (ctx.mediaId in favIds) {
+                                    whitelistedContextBvids[key.bvid] = true
+                                    pushConfirmed(key)
+                                } else {
+                                    showNightBlocked(blockedUnavailableText)
+                                }
                             ctx is QueueContext.UpArchive -> if (ctx.mid in mids) pushConfirmed(key) else showNightBlocked(blockedUpText)
-                            ctx is QueueContext.Collection -> if (ctx.mid in mids) pushConfirmed(key) else showNightBlocked(blockedUpText)
+                            ctx is QueueContext.Collection ->
+                                if (ctx.mid in mids || (ctx.isSeason && ctx.id in seasonIds)) {
+                                    whitelistedContextBvids[key.bvid] = true
+                                    pushConfirmed(key)
+                                } else {
+                                    showNightBlocked(blockedUpText)
+                                }
                             ctx is QueueContext.Custom -> {
                                 snackbarScope.launch {
                                     val allowed = ctx.items.filter { entry ->
@@ -895,7 +954,13 @@ private fun BilbyApp(
                     (state.isPlaying || state.loading)
             }
         if (activeVodBvid != null) {
-            val whitelisted = isLocallyCachedOffline(activeVodBvid) ||
+            val activeQueueFrameId = currentAudioState.queue?.frameId
+            val activeVideo = (backStack.lastOrNull { it is Video && it.frame == activeQueueFrameId }
+                ?: backStack.lastOrNull { it is Video }) as? Video
+            val allowedByActiveVideo = activeVideo != null &&
+                isVideoAllowed(activeVideo, currentAllowedMids, currentAllowedFavFolderIds, currentAllowedSeasonIds)
+            val whitelisted = allowedByActiveVideo ||
+                isLocallyCachedOffline(activeVodBvid) ||
                 resolveAuthorsFor(activeVodBvid)?.any { it in currentAllowedMids } == true
             if (whitelisted) {
                 engageNightModeNow(showNotice = true)
@@ -944,15 +1009,16 @@ private fun BilbyApp(
         }
     }
 
-    LaunchedEffect(nightEngaged, allowedMids) {
+    LaunchedEffect(nightEngaged, allowedMids, allowedFavFolderIds, allowedSeasonIds) {
+        whitelistedContextBvids.clear()
         if (nightEngaged) {
-            pruneBackStackForNightMode(allowedMids)
+            pruneBackStackForNightMode(allowedMids, allowedFavFolderIds, allowedSeasonIds)
             pruneDraftQueueForNightMode()
         }
     }
 
     // 夜间模式生效期间：任何活跃队列换条（含缓存队列追加了在线视频、后台听视频自动切条）都按单条校验本地副本或白名单身份。
-    LaunchedEffect(nightEngaged, appAudioState.queue?.current?.bvid, allowedMids) {
+    LaunchedEffect(nightEngaged, appAudioState.queue?.current?.bvid, allowedMids, allowedFavFolderIds, allowedSeasonIds) {
         if (!nightEngaged) return@LaunchedEffect
         val bvid = appAudioState.queue?.current?.bvid ?: return@LaunchedEffect
         if (bvid.startsWith("live:")) {
@@ -960,6 +1026,21 @@ private fun BilbyApp(
             return@LaunchedEffect
         }
         if (isLocallyCachedOffline(bvid)) return@LaunchedEffect
+        if (whitelistedContextBvids[bvid] == true) return@LaunchedEffect
+        val activeQueue = currentAudioState.queue
+        if (activeQueue != null && !activeQueue.detached) {
+            val activeVideo = backStack.lastOrNull { it is Video && it.frame == activeQueue.frameId } as? Video
+            val allowedBySource = when (val ctx = activeVideo?.context) {
+                is QueueContext.FavFolder -> ctx.mediaId in currentAllowedFavFolderIds
+                is QueueContext.Collection ->
+                    ctx.mid in currentAllowedMids || (ctx.isSeason && ctx.id in currentAllowedSeasonIds)
+                else -> false
+            }
+            if (allowedBySource) {
+                activeQueue.items.forEach { qItem -> whitelistedContextBvids[qItem.bvid] = true }
+                return@LaunchedEffect
+            }
+        }
         val authors = resolveAuthorsFor(bvid)
         if (!currentNightEngaged) return@LaunchedEffect
         if (authors == null || authors.none { it in currentAllowedMids }) {
@@ -1040,13 +1121,27 @@ private fun BilbyApp(
             if (!currentNightEngaged) {
                 enqueueNow()
             } else {
-                snackbarScope.launch {
-                    val allowed = isLocallyCachedOffline(item.bvid) ||
-                        resolveAuthorsFor(item.bvid)?.any { it in currentAllowedMids } == true
-                    if (!currentNightEngaged || allowed) {
-                        enqueueNow()
-                    } else {
-                        snackbarHostState.showSnackbar(blockedUpText)
+                val topEntry = backStack.lastOrNull()
+                val allowedByTopPage = when (topEntry) {
+                    is FavFolderContents -> topEntry.mediaId in currentAllowedFavFolderIds
+                    is CollectionContents ->
+                        topEntry.mid in currentAllowedMids ||
+                            (topEntry.isSeason && topEntry.id in currentAllowedSeasonIds)
+                    else -> false
+                }
+                if (allowedByTopPage) {
+                    whitelistedContextBvids[item.bvid] = true
+                    enqueueNow()
+                } else {
+                    snackbarScope.launch {
+                        val allowed = isLocallyCachedOffline(item.bvid) ||
+                            whitelistedContextBvids[item.bvid] == true ||
+                            resolveAuthorsFor(item.bvid)?.any { it in currentAllowedMids } == true
+                        if (!currentNightEngaged || allowed) {
+                            enqueueNow()
+                        } else {
+                            snackbarHostState.showSnackbar(blockedUpText)
+                        }
                     }
                 }
             }
@@ -1431,6 +1526,16 @@ private fun BilbyApp(
                                     push(Video(bvid))
                                 },
                                 onOpenSpace = { push(Space(it)) },
+                                onOpenFavFolder = { folder ->
+                                    push(FavFolderContents(folder.id, folder.title))
+                                },
+                                onOpenCollectedSeason = { season ->
+                                    if (season.isSeason) {
+                                        push(CollectionContents(season.upMid, season.id, isSeason = true, name = season.title))
+                                    } else {
+                                        push(FavFolderContents(season.id, season.title, editable = false))
+                                    }
+                                },
                                 onOpenHistory = { push(History) },
                                 onOpenOffline = { push(Offline) },
                                 onOpenSettings = openSettings,
@@ -1468,6 +1573,14 @@ private fun BilbyApp(
                                 push(FavFolderContents(folder.id, folder.title))
                             },
                             onOpenFavFolders = { push(FavFolders) },
+                            onOpenCollectedSeason = { season ->
+                                if (season.isSeason) {
+                                    push(CollectionContents(season.upMid, season.id, isSeason = true, name = season.title))
+                                } else {
+                                    push(FavFolderContents(season.id, season.title, editable = false))
+                                }
+                            },
+                            onOpenCollectedSeasons = { push(CollectedSeasons) },
                             onOpenMessages = { push(Messages) },
                             onOpen = { push(it) },
                             onBlockUpInSearch = blockUpInSearch,
@@ -1587,7 +1700,12 @@ private fun BilbyApp(
                             addAll(staffMids)
                         }
                         resolvedAuthors[resolvedBvid] = authors
-                        val whitelisted = authors.any { it in currentAllowedMids }
+                        val whitelisted = isVideoAllowed(
+                            key,
+                            currentAllowedMids,
+                            currentAllowedFavFolderIds,
+                            currentAllowedSeasonIds,
+                        )
                         if (currentNightEngaged) {
                             if (!whitelisted) {
                                 snackbarScope.launch {
@@ -1807,6 +1925,7 @@ private fun BilbyApp(
                             container = container,
                             mediaId = key.mediaId,
                             title = key.title,
+                            editable = key.editable,
                             onVideoClick = { bvid, context -> push(Video(bvid, context = context)) },
                             onListen = { bvid, context -> push(Video(bvid, listening = true, context = context)) },
                             onUpClick = { push(Space(it)) },
@@ -1822,6 +1941,24 @@ private fun BilbyApp(
                             container = container,
                             onOpenFolder = { push(FavFolderContents(it.id, it.title)) },
                             onVideoClick = { push(Video(it)) },
+                            onUpClick = { push(Space(it)) },
+                            onBack = { backStack.removeLastOrNull() },
+                        )
+                    }
+                }
+            }
+            entry<CollectedSeasons> {
+                DesktopIslandFrame {
+                    CutoutSafe {
+                        CollectedSeasonsRoute(
+                            container = container,
+                            onOpenItem = { item ->
+                                if (item.isSeason) {
+                                    push(CollectionContents(item.upMid, item.id, isSeason = true, name = item.title))
+                                } else {
+                                    push(FavFolderContents(item.id, item.title, editable = false))
+                                }
+                            },
                             onUpClick = { push(Space(it)) },
                             onBack = { backStack.removeLastOrNull() },
                         )
@@ -2155,6 +2292,8 @@ private fun RootTabs(
     onOpenOffline: () -> Unit,
     onOpenFavFolder: (FavFolderDetail) -> Unit,
     onOpenFavFolders: () -> Unit,
+    onOpenCollectedSeason: (CollectedSeason) -> Unit,
+    onOpenCollectedSeasons: () -> Unit,
     onOpenMessages: () -> Unit,
     /** 搜索框里的编号或链接直接打开的那一页,可以是任何一种目的地。 */
     onOpen: (NavKey) -> Unit,
@@ -2228,6 +2367,7 @@ private fun RootTabs(
                     insets = insets,
                     selected = currentSelected,
                     showAccountHeader = true,
+                    navigationPrefs = cleanNavPrefs,
                     feedUpStripPosition = cleanNavPrefs.feedUpStripPosition,
                     profileVm = profileVm,
                     feedScrollToTop = feedScrollToTop,
@@ -2253,6 +2393,8 @@ private fun RootTabs(
                     onOpenOffline = onOpenOffline,
                     onOpenFavFolder = onOpenFavFolder,
                     onOpenFavFolders = onOpenFavFolders,
+                    onOpenCollectedSeason = onOpenCollectedSeason,
+                    onOpenCollectedSeasons = onOpenCollectedSeasons,
                     onOpenMessages = onOpenMessages,
                     onOpen = onOpen,
                     onBlockUpInSearch = onBlockUpInSearch,
@@ -2269,6 +2411,7 @@ private fun RootTabs(
                     insets = insets,
                     selected = currentSelected,
                     showAccountHeader = false,
+                    navigationPrefs = cleanNavPrefs,
                     feedUpStripPosition = cleanNavPrefs.feedUpStripPosition,
                     profileVm = profileVm,
                     feedScrollToTop = feedScrollToTop,
@@ -2294,6 +2437,8 @@ private fun RootTabs(
                     onOpenOffline = onOpenOffline,
                     onOpenFavFolder = onOpenFavFolder,
                     onOpenFavFolders = onOpenFavFolders,
+                    onOpenCollectedSeason = onOpenCollectedSeason,
+                    onOpenCollectedSeasons = onOpenCollectedSeasons,
                     onOpenMessages = onOpenMessages,
                     onOpen = onOpen,
                     onBlockUpInSearch = onBlockUpInSearch,
@@ -2336,6 +2481,7 @@ private fun RootTabs(
                     onOpenOtherDynamics = onOpenOtherDynamics,
                     onOpenMessages = onOpenMessages,
                     onOpenFavFolders = onOpenFavFolders,
+                    onOpenCollectedSeasons = onOpenCollectedSeasons,
                     onOpenOffline = onOpenOffline,
                     onOpenHistory = onOpenHistory,
                     onOpenToView = onOpenToView,
@@ -2381,6 +2527,7 @@ private fun RootNavigationRail(
     onOpenOtherDynamics: () -> Unit,
     onOpenMessages: () -> Unit,
     onOpenFavFolders: () -> Unit,
+    onOpenCollectedSeasons: () -> Unit,
     onOpenOffline: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenToView: () -> Unit,
@@ -2468,6 +2615,7 @@ private fun RootNavigationRail(
                 onOpenOtherDynamics = onOpenOtherDynamics,
                 onOpenMessages = onOpenMessages,
                 onOpenFavFolders = onOpenFavFolders,
+                onOpenCollectedSeasons = onOpenCollectedSeasons,
                 onOpenOffline = onOpenOffline,
                 onOpenHistory = onOpenHistory,
                 onOpenToView = onOpenToView,
@@ -2544,6 +2692,7 @@ private fun RootRailUtilitySection(
     onOpenOtherDynamics: () -> Unit,
     onOpenMessages: () -> Unit,
     onOpenFavFolders: () -> Unit,
+    onOpenCollectedSeasons: () -> Unit,
     onOpenOffline: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenToView: () -> Unit,
@@ -2554,6 +2703,7 @@ private fun RootRailUtilitySection(
     val dynamicsLabel = stringResource(Res.string.nav_custom_utility_dynamics)
     val messagesLabel = stringResource(Res.string.message_title)
     val favFoldersLabel = stringResource(Res.string.fav_folders_title)
+    val collectedSeasonsLabel = stringResource(Res.string.collected_seasons_title)
     val offlineLabel = stringResource(Res.string.offline_title)
     val historyLabel = stringResource(Res.string.history_title)
     val toViewLabel = stringResource(Res.string.tab_toview)
@@ -2628,6 +2778,20 @@ private fun RootRailUtilitySection(
                         Icon(
                             imageVector = Icons.Outlined.CollectionsBookmark,
                             contentDescription = favFoldersLabel,
+                            tint = tint,
+                            modifier = Modifier.size(RailUtilityIconSize),
+                        )
+                    },
+                )
+
+                RailUtilityId.CollectedSeasons -> RootRailUtilityItem(
+                    label = collectedSeasonsLabel,
+                    tooltip = collectedSeasonsLabel,
+                    onClick = onOpenCollectedSeasons,
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Outlined.VideoLibrary,
+                            contentDescription = collectedSeasonsLabel,
                             tint = tint,
                             modifier = Modifier.size(RailUtilityIconSize),
                         )
@@ -2762,6 +2926,7 @@ private fun RootTabsContent(
     insets: PaddingValues,
     selected: RootTab,
     showAccountHeader: Boolean,
+    navigationPrefs: NavigationPrefs,
     feedUpStripPosition: FeedUpStripPosition,
     profileVm: ProfileViewModel,
     /** 每变一次就回到顶部。计数器而不是布尔:连按两下要滚两次,而布尔第二下没有变化。 */
@@ -2789,6 +2954,8 @@ private fun RootTabsContent(
     onOpenOffline: () -> Unit,
     onOpenFavFolder: (FavFolderDetail) -> Unit,
     onOpenFavFolders: () -> Unit,
+    onOpenCollectedSeason: (CollectedSeason) -> Unit,
+    onOpenCollectedSeasons: () -> Unit,
     onOpenMessages: () -> Unit,
     onOpen: (NavKey) -> Unit,
     onBlockUpInSearch: (Long, String) -> Unit,
@@ -2839,6 +3006,7 @@ private fun RootTabsContent(
                 RootTab.Profile -> ProfilePane(
                     container = container,
                     vm = profileVm,
+                    navigationPrefs = navigationPrefs,
                     scrollToTop = profileScrollToTop,
                     showAccountHeader = showAccountHeader,
                     onVideoClick = onVideoClick,
@@ -2849,6 +3017,8 @@ private fun RootTabsContent(
                     onOpenOffline = onOpenOffline,
                     onOpenFavFolder = onOpenFavFolder,
                     onOpenFavFolders = onOpenFavFolders,
+                    onOpenCollectedSeason = onOpenCollectedSeason,
+                    onOpenCollectedSeasons = onOpenCollectedSeasons,
                     onOpenMessages = onOpenMessages,
                     onOpenFollowings = onOpenFollowings,
                     onOpenCoinLog = onOpenCoinLog,
@@ -3252,6 +3422,7 @@ private fun SearchResultRoute(
 private fun ProfilePane(
     container: AppContainer,
     vm: ProfileViewModel,
+    navigationPrefs: NavigationPrefs,
     scrollToTop: Int,
     showAccountHeader: Boolean,
     onVideoClick: (String) -> Unit,
@@ -3262,25 +3433,24 @@ private fun ProfilePane(
     onOpenOffline: () -> Unit,
     onOpenFavFolder: (FavFolderDetail) -> Unit,
     onOpenFavFolders: () -> Unit,
+    onOpenCollectedSeason: (CollectedSeason) -> Unit,
+    onOpenCollectedSeasons: () -> Unit,
     onOpenMessages: () -> Unit,
     onOpenFollowings: () -> Unit,
     onOpenCoinLog: () -> Unit,
     onSettingsClick: () -> Unit,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val hiddenSections = navigationPrefs.hiddenLibrarySections
 
-    // 重新进入这一页时整个重取。挂在"进组合"上而不是底栏那次点击上:从历史记录、稍后再看
-    // 这些子页面返回时 Home 整个重新进组合,而那正是概览最可能已经过期的时候(用户刚在那边
-    // 删了东西),底栏的 onClick 覆盖不到这条路。
-    //
-    // 首次进入时 ViewModel 的 init 已经拉过一次,这里会再来一次 —— 认了。少这一次的写法
-    // (去抖 + 版本号)试过,漏的比省的多,见 [ProfileViewModel.refresh]。
-    LaunchedEffect(Unit) { vm.refresh() }
+    // 重新进入这一页时按当前可见区块重取，隐藏的区块不发无效网络请求。
+    LaunchedEffect(Unit) { vm.refresh(hiddenSections) }
     val refreshing = state.accountLoading ||
-        state.history.loading ||
-        state.toView.loading ||
-        state.favFolders.loading
-    RegisterPageRefresh(refreshing = refreshing, onRefresh = vm::refresh)
+        (LibrarySectionId.History !in hiddenSections && state.history.loading) ||
+        (LibrarySectionId.ToView !in hiddenSections && state.toView.loading) ||
+        (LibrarySectionId.FavFolders !in hiddenSections && state.favFolders.loading) ||
+        (LibrarySectionId.CollectedSeasons !in hiddenSections && state.collectedSeasons.loading)
+    RegisterPageRefresh(refreshing = refreshing, onRefresh = { vm.refresh(hiddenSections) })
 
     ProfileScreen(
         state = state,
@@ -3299,6 +3469,8 @@ private fun ProfilePane(
         onOpenOffline = onOpenOffline,
         onOpenFavFolder = onOpenFavFolder,
         onOpenFavFolders = onOpenFavFolders,
+        onOpenCollectedSeason = onOpenCollectedSeason,
+        onOpenCollectedSeasons = onOpenCollectedSeasons,
         onOpenMessages = onOpenMessages,
         onOpenFollowings = onOpenFollowings,
         onOpenCoinLog = onOpenCoinLog,
@@ -3308,7 +3480,16 @@ private fun ProfilePane(
         onRetryHistory = vm::retryHistory,
         onRetryToView = vm::retryToView,
         onRetryFavFolders = vm::retryFavFolders,
-        onRefresh = vm::refresh,
+        onRetryCollectedSeasons = vm::retryCollectedSeasons,
+        hiddenSections = hiddenSections,
+        onSetSectionVisible = { section, visible ->
+            container.persistScope.launch {
+                container.settings.saveNavigationPrefs(
+                    navigationPrefs.setLibrarySectionVisible(section, visible),
+                )
+            }
+        },
+        onRefresh = { vm.refresh(hiddenSections) },
     )
 }
 
@@ -3463,12 +3644,20 @@ private fun SettingsPageRoute(
 
         SettingsSection.NightMode -> {
             val followPicker by vm.followPicker.collectAsStateWithLifecycle()
+            val favFolderPicker by vm.favFolderPicker.collectAsStateWithLifecycle()
+            val collectedSeasonPicker by vm.collectedSeasonPicker.collectAsStateWithLifecycle()
             NightModeSettingsPage(
                 state = state,
                 followPicker = followPicker,
                 onLoadFollowings = vm::loadFollowingsIfNeeded,
                 onLoadMoreFollowings = vm::loadMoreFollowings,
                 onSearchFollowings = vm::searchFollowings,
+                favFolderPicker = favFolderPicker,
+                onLoadFavFolders = vm::loadFavFoldersIfNeeded,
+                onLoadMoreFavFolders = vm::loadMoreFavFolders,
+                collectedSeasonPicker = collectedSeasonPicker,
+                onLoadCollectedSeasons = vm::loadCollectedSeasonsIfNeeded,
+                onLoadMoreCollectedSeasons = vm::loadMoreCollectedSeasons,
                 onEnabledChange = vm::setNightModeEnabled,
                 onUpsertRule = vm::upsertScheduleRule,
                 onRuleEnabledChange = vm::setScheduleRuleEnabled,
@@ -3492,6 +3681,7 @@ private fun rememberSettingsViewModel(container: AppContainer): SettingsViewMode
                 container.persistScope,
                 followRepository = container.followRepository,
                 collectionProgressStore = container.collectionProgressStore,
+                favRepository = container.favRepository,
             )
         }
     },
@@ -4332,6 +4522,7 @@ private fun FavFolderRoute(
     container: AppContainer,
     mediaId: Long,
     title: String,
+    editable: Boolean = true,
     onVideoClick: (String, QueueContext) -> Unit,
     onListen: (String, QueueContext) -> Unit,
     onUpClick: (Long) -> Unit,
@@ -4368,7 +4559,7 @@ private fun FavFolderRoute(
         topBar = {
             FavFolderTopBar(
                 title = folderTitle,
-                folder = state.info,
+                folder = if (editable) state.info else null,
                 keyword = state.keyword,
                 appliedKeyword = state.appliedKeyword,
                 cleaning = state.cleaning,
@@ -4498,6 +4689,8 @@ private fun NightModeHomeRoute(
     onPlayDraftQueue: (String?) -> Unit,
     onVideoClick: (bvid: String, upMid: Long) -> Unit,
     onOpenSpace: (Long) -> Unit,
+    onOpenFavFolder: (dev.bilby.data.WhitelistedFavFolder) -> Unit,
+    onOpenCollectedSeason: (dev.bilby.data.WhitelistedCollectedSeason) -> Unit,
     onOpenHistory: () -> Unit,
     onOpenOffline: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -4516,6 +4709,8 @@ private fun NightModeHomeRoute(
     )
     val activeRules = activeStatus?.activeRules.orEmpty()
     val activeAllowedUps = activeStatus?.allowedUps.orEmpty()
+    val activeAllowedFavFolders = activeStatus?.allowedFavFolders.orEmpty()
+    val activeAllowedCollectedSeasons = activeStatus?.allowedCollectedSeasons.orEmpty()
     LaunchedEffect(activeAllowedUps) {
         vm.syncActiveContext(activeAllowedUps)
     }
@@ -4524,6 +4719,8 @@ private fun NightModeHomeRoute(
         activeRules = activeRules,
         windowEndEpochMillis = activeStatus?.window?.endEpochMillis,
         state = state,
+        allowedFavFolders = activeAllowedFavFolders,
+        allowedCollectedSeasons = activeAllowedCollectedSeasons,
         manual = activeStatus?.manual ?: true,
         onSelectUp = vm::selectUp,
         onLoadMore = vm::loadMore,
@@ -4533,6 +4730,8 @@ private fun NightModeHomeRoute(
         onAddToView = vm::addToView,
         onClearToViewNotice = vm::clearToViewNotice,
         onOpenSpace = onOpenSpace,
+        onOpenFavFolder = onOpenFavFolder,
+        onOpenCollectedSeason = onOpenCollectedSeason,
         onOpenHistory = onOpenHistory,
         onOpenOffline = onOpenOffline,
         onOpenSettings = onOpenSettings,
@@ -4884,6 +5083,49 @@ private fun FavFoldersRoute(
             onLoadMoreSearch = vm::loadMoreSearch,
             onRetrySearch = vm::retrySearch,
             onRefreshSearch = vm::refreshSearch,
+            contentPadding = insets,
+        )
+    }
+}
+
+/** 订阅合集列表。 */
+@Composable
+private fun CollectedSeasonsRoute(
+    container: AppContainer,
+    onOpenItem: (CollectedSeason) -> Unit,
+    onUpClick: (Long) -> Unit,
+    onBack: () -> Unit,
+) {
+    val vm: CollectedSeasonsViewModel = viewModel(
+        factory = viewModelFactory { initializer { CollectedSeasonsViewModel(container.favRepository) } },
+    )
+    val state by vm.state.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { vm.onEnter() }
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    LaunchedEffect(state.items.isEmpty()) {
+        if (state.items.isEmpty()) scrollBehavior.state.contentOffset = 0f
+    }
+    Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        topBar = {
+            BilbyTopBar(
+                title = stringResource(Res.string.collected_seasons_title),
+                onBack = onBack,
+                scrollBehavior = scrollBehavior,
+                refreshing = state.refreshing,
+                onRefresh = vm::refresh,
+            )
+        },
+    ) { insets ->
+        CollectedSeasonsScreen(
+            state = state,
+            onOpenItem = onOpenItem,
+            onUpClick = onUpClick,
+            onUncollect = vm::uncollect,
+            onLoadMore = vm::loadMore,
+            onRetry = vm::retry,
+            onRefresh = vm::refresh,
+            onNoticeConsumed = vm::clearActionNotice,
             contentPadding = insets,
         )
     }

@@ -20,6 +20,7 @@ interface DanmakuPrefsEditor {
     fun setFrameRate(value: DanmakuFrameRateCap)
     fun setInPip(value: Boolean)
     fun setFontScale(value: Float)
+    fun setPauseOnEdit(value: Boolean)
 }
 
 /**
@@ -39,6 +40,7 @@ class StoredDanmakuPrefsEditor(
     override fun setFrameRate(value: DanmakuFrameRateCap) = persist { settings.saveDanmakuFrameRate(value) }
     override fun setInPip(value: Boolean) = persist { settings.saveDanmakuInPip(value) }
     override fun setFontScale(value: Float) = persist { settings.saveDanmakuFontScale(value) }
+    override fun setPauseOnEdit(value: Boolean) = persist { settings.saveDanmakuPauseOnEdit(value) }
 
     private fun persist(write: suspend () -> Unit) {
         scope.launch { write() }

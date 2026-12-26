@@ -229,6 +229,7 @@ internal fun startupDestinationLabel(destination: StartupDestination): String = 
     StartupDestination.Library -> stringResource(Res.string.tab_library)
     StartupDestination.ToView -> stringResource(Res.string.tab_toview)
     StartupDestination.FavFolders -> stringResource(Res.string.fav_folders_title)
+    StartupDestination.CollectedSeasons -> stringResource(Res.string.collected_seasons_title)
     StartupDestination.History -> stringResource(Res.string.history_title)
     StartupDestination.Offline -> stringResource(Res.string.offline_title)
 }
@@ -260,6 +261,7 @@ private fun railUtilityLabel(utility: RailUtilityId): String = when (utility) {
     RailUtilityId.Dynamics -> stringResource(Res.string.nav_custom_utility_dynamics)
     RailUtilityId.Messages -> stringResource(Res.string.message_title)
     RailUtilityId.FavFolders -> stringResource(Res.string.fav_folders_title)
+    RailUtilityId.CollectedSeasons -> stringResource(Res.string.collected_seasons_title)
     RailUtilityId.Offline -> stringResource(Res.string.offline_title)
     RailUtilityId.History -> stringResource(Res.string.history_title)
     RailUtilityId.ToView -> stringResource(Res.string.tab_toview)
@@ -272,6 +274,7 @@ private fun RailUtilityId.icon(): ImageVector = when (this) {
     RailUtilityId.Dynamics -> Icons.Outlined.Forum
     RailUtilityId.Messages -> Icons.Outlined.Mail
     RailUtilityId.FavFolders -> Icons.Outlined.CollectionsBookmark
+    RailUtilityId.CollectedSeasons -> Icons.Outlined.VideoLibrary
     RailUtilityId.Offline -> Icons.Outlined.DownloadForOffline
     RailUtilityId.History -> Icons.Outlined.History
     RailUtilityId.ToView -> Icons.Outlined.WatchLater

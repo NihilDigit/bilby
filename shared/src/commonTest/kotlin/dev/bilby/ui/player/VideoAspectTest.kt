@@ -1,5 +1,6 @@
 package dev.bilby.ui.player
 
+import androidx.compose.ui.unit.IntSize
 import dev.bilby.player.VideoDimensions
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -43,5 +44,61 @@ class VideoAspectTest {
             assertEquals(9f / 16f, VideoDimensions(1080, 1920, par).displayAspect()!!, 0f)
         }
         assertNull(VideoDimensions(Int.MAX_VALUE, 1, Float.MAX_VALUE).displayAspect())
+    }
+
+    @Test
+    fun originalFitsInsideWiderAndTallerContainers() {
+        assertEquals(
+            IntSize(1920, 1080),
+            computeVideoSurfaceSize(2400, 1080, 16f / 9f, VideoScaleMode.Original),
+        )
+        assertEquals(
+            IntSize(1080, 608),
+            computeVideoSurfaceSize(1080, 2400, 16f / 9f, VideoScaleMode.Original),
+        )
+        assertEquals(
+            IntSize(1080, 2400),
+            computeVideoSurfaceSize(1080, 2400, null, VideoScaleMode.Original),
+        )
+    }
+
+    @Test
+    fun cropFillsBothWiderAndTallerContainersWithoutLetterbox() {
+        assertEquals(
+            IntSize(2400, 1350),
+            computeVideoSurfaceSize(2400, 1080, 16f / 9f, VideoScaleMode.Crop),
+        )
+        assertEquals(
+            IntSize(4267, 2400),
+            computeVideoSurfaceSize(1080, 2400, 16f / 9f, VideoScaleMode.Crop),
+        )
+        assertEquals(
+            IntSize(1080, 2400),
+            computeVideoSurfaceSize(1080, 2400, null, VideoScaleMode.Crop),
+        )
+    }
+
+    @Test
+    fun stretchMatchesContainerExactly() {
+        assertEquals(
+            IntSize(2400, 1080),
+            computeVideoSurfaceSize(2400, 1080, 4f / 3f, VideoScaleMode.Stretch),
+        )
+    }
+
+    @Test
+    fun forcedRatiosIgnoreSourceAspect() {
+        assertEquals(
+            IntSize(1920, 1080),
+            computeVideoSurfaceSize(2400, 1080, 4f / 3f, VideoScaleMode.Ratio16x9),
+        )
+        assertEquals(
+            IntSize(1440, 1080),
+            computeVideoSurfaceSize(2400, 1080, 16f / 9f, VideoScaleMode.Ratio4x3),
+        )
+        assertEquals(
+            IntSize(1080, 810),
+            computeVideoSurfaceSize(1080, 2400, 16f / 9f, VideoScaleMode.Ratio4x3),
+        )
     }
 }

@@ -188,16 +188,11 @@ internal fun BilbyMpvVideoSurface(
         val srcHeight = image.height.toFloat()
         if (srcWidth <= 0f || srcHeight <= 0f) return@Canvas
 
-        val scale = min(size.width / srcWidth, size.height / srcHeight)
-        val dstWidth = srcWidth * scale
-        val dstHeight = srcHeight * scale
-        val dstLeft = (size.width - dstWidth) * 0.5f
-        val dstTop = (size.height - dstHeight) * 0.5f
-
+        // 目标尺寸已由上层 PlayerShell.videoScaleLayout 精确计算，直接铺满画布以支持等比、裁剪、拉伸与强制比例。
         drawContext.canvas.skiaCanvas.drawImageRect(
             image,
             Rect.makeWH(srcWidth, srcHeight),
-            Rect.makeXYWH(dstLeft, dstTop, dstWidth, dstHeight),
+            Rect.makeWH(size.width, size.height),
             SamplingMode.LINEAR,
             null,
             true,

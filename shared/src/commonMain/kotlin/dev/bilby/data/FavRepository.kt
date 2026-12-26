@@ -3,6 +3,8 @@ package dev.bilby.data
 import dev.bilby.api.BiliClient
 import dev.bilby.api.BiliConstants
 import dev.bilby.api.BiliResult
+import dev.bilby.api.dto.CollectedSeasonDto
+import dev.bilby.api.dto.CollectedSeasonPageDto
 import dev.bilby.api.dto.FavFolderDto
 import dev.bilby.api.dto.FavFolderPageDto
 import dev.bilby.api.dto.FavMediaDto
@@ -54,6 +56,29 @@ data class FavVideo(
 data class FavPage(val items: List<FavVideo>, val hasMore: Boolean, val info: FavFolderDetail?)
 
 data class FavFolderPage(val items: List<FavFolderDetail>, val hasMore: Boolean)
+
+/** 用户订阅的合集或收藏的他人收藏夹（`x/v3/fav/folder/collected/list`）。 */
+data class CollectedSeason(
+    val id: Long,
+    val title: String,
+    val intro: String,
+    val coverUrl: String,
+    val mediaCount: Int,
+    val upMid: Long,
+    val upName: String,
+    val type: Int,
+    val invalid: Boolean,
+) {
+    /** `type == 21` 为合集，走 `CollectionContents(mid, id, isSeason = true)`；否则为他人收藏夹。 */
+    val isSeason: Boolean get() = type == TYPE_SEASON
+
+    companion object {
+        const val TYPE_FOLDER = 11
+        const val TYPE_SEASON = 21
+    }
+}
+
+data class CollectedSeasonPage(val items: List<CollectedSeason>, val hasMore: Boolean)
 
 /** 收藏夹内容的排序。取值照 PiliPlus 的 `FavOrderType`,枚举名就是接口的 `order`。 */
 enum class FavOrder(val apiValue: String) {
@@ -197,6 +222,39 @@ class FavRepository(
         mapOf("media_ids" to mediaIds.joinToString(","), "platform" to "web"),
     )
 
+    /** 订阅的合集与收藏的他人收藏夹，一页。 */
+    suspend fun collectedSeasonPage(page: Int): BiliResult<CollectedSeasonPage> {
+        val mid = settings.credentials.first().dedeUserId
+        return client.getData<CollectedSeasonPageDto>(
+            COLLECTED_PAGE_URL,
+            mapOf(
+                "up_mid" to mid,
+                "pn" to page.toString(),
+                "ps" to Paging.FOLDER_PAGE_SIZE.toString(),
+                "platform" to "web",
+            ),
+        ).map { dto ->
+            CollectedSeasonPage(
+                items = dto.list.orEmpty().map { it.toCollectedSeason() },
+                hasMore = dto.hasMore,
+            )
+        }
+    }
+
+    /** 取消订阅合集或取消收藏他人收藏夹。 */
+    suspend fun uncollectSeason(item: CollectedSeason): BiliResult<Unit> =
+        if (item.isSeason) {
+            client.postAction(
+                SEASON_UNFAV_URL,
+                mapOf("season_id" to item.id.toString(), "platform" to "web"),
+            )
+        } else {
+            client.postAction(
+                FOLDER_UNFAV_URL,
+                mapOf("media_id" to item.id.toString(), "platform" to "web"),
+            )
+        }
+
     /** 清掉这个收藏夹里的失效内容。服务端判哪些算失效,本地不必先知道,见 notes/fav.md §7。 */
     suspend fun cleanInvalid(mediaId: Long): BiliResult<Unit> = client.postAction(
         RESOURCE_CLEAN_URL,
@@ -220,6 +278,18 @@ class FavRepository(
         ogvTypeName = ogv?.typeName.orEmpty(),
     )
 
+    private fun CollectedSeasonDto.toCollectedSeason() = CollectedSeason(
+        id = id,
+        title = title,
+        intro = intro,
+        coverUrl = cover.takeIf { it.isNotBlank() }?.toHttpsUrl().orEmpty(),
+        mediaCount = mediaCount,
+        upMid = upper.mid,
+        upName = upper.name,
+        type = type,
+        invalid = state == 1,
+    )
+
     private fun FavFolderDto.toDetail() = FavFolderDetail(
         id = id,
         title = title,
@@ -239,6 +309,9 @@ class FavRepository(
 
     private companion object {
         const val FOLDER_PAGE_URL = "${BiliConstants.WEB_HOST}/x/v3/fav/folder/created/list"
+        const val COLLECTED_PAGE_URL = "${BiliConstants.WEB_HOST}/x/v3/fav/folder/collected/list"
+        const val SEASON_UNFAV_URL = "${BiliConstants.WEB_HOST}/x/v3/fav/season/unfav"
+        const val FOLDER_UNFAV_URL = "${BiliConstants.WEB_HOST}/x/v3/fav/folder/unfav"
         const val FOLDER_INFO_URL = "${BiliConstants.WEB_HOST}/x/v3/fav/folder/info"
         const val FOLDER_ADD_URL = "${BiliConstants.WEB_HOST}/x/v3/fav/folder/add"
         const val FOLDER_EDIT_URL = "${BiliConstants.WEB_HOST}/x/v3/fav/folder/edit"

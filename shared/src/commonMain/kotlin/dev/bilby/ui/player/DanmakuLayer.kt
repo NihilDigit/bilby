@@ -1,17 +1,37 @@
 package dev.bilby.ui.player
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.bilby.ui.BilbyWindowSize
 import dev.bilby.ui.barsAndCutout
 import dev.bilby.ui.isAtLeast
@@ -123,14 +143,21 @@ fun PlayerDanmakuLayer(
 
     // **只监听弹幕要的信号。** 播放状态归播放器壳监听(它管常亮和播放按钮);两者曾经挤在同一个
     // listener 里,于是"谁该关心什么"看不出来,弹幕这一层也就搬不走。
-    DisposableEffect(player, controller) {
+    var selfPlaying by remember(player, isLive) { mutableStateOf(clock.isPlaying) }
+    var selfDiscontinuityNonce by remember(player, isLive) { mutableIntStateOf(0) }
+    DisposableEffect(player, controller, isLive) {
         val listener = object : PlayerListener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) = controller.notifyDiscontinuity()
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                selfPlaying = if (isLive) true else isPlaying
+                controller.notifyDiscontinuity()
+            }
 
             // 覆盖 seek(拖拽松手、双击 ±10 秒、播完重播)。帧循环空闲挂起时只认这一条和兜底
             // 轮询,不接的话 seek 之后弹幕要等最坏 500ms 才跟上;同时通知平滑时钟立即对齐新位置。
-            override fun onPositionDiscontinuity(oldPositionMillis: Long, newPositionMillis: Long, isSeek: Boolean) =
+            override fun onPositionDiscontinuity(oldPositionMillis: Long, newPositionMillis: Long, isSeek: Boolean) {
+                selfDiscontinuityNonce++
                 controller.notifyDiscontinuity()
+            }
 
             override fun onPlaybackSpeedChanged(speed: Float) = controller.notifyChanged()
         }
@@ -158,11 +185,34 @@ fun PlayerDanmakuLayer(
         }
     }
 
-    // 自己发的那条走 `appendNow`,和直播的到达流同一个入口:它要的是"此刻上屏",而不是
-    // "在时间轴的某一点上"。进池子的话下一次分段追加会把它一起重编,于是它会在当前位置
-    // 再飘一遍。
-    LaunchedEffect(controller, selfDanmaku) {
-        selfDanmaku.collect { controller.appendNow(it) }
+    // 点播下 `tdanmaku 0.2.2` 的 `appendNow` 要求时间戳不早于池末，整段池内会被静默拒绝且不画外框；
+    // 点播自发弹幕改为由叠层直接按播放时钟绘制官方样式细外框并滚动。直播仍走 `appendNow`。
+    val selfEntries = remember(cid) { mutableStateListOf<ActiveSelfDanmaku>() }
+    LaunchedEffect(prefs.enabled) {
+        if (!prefs.enabled) selfEntries.clear()
+    }
+    LaunchedEffect(controller, selfDanmaku, isLive, cid, prefs.enabled) {
+        selfDanmaku.collect { dm ->
+            if (isLive) {
+                controller.appendNow(dm)
+            } else if (prefs.enabled) {
+                val now = clock.positionMillis
+                val occupied = selfEntries.mapTo(mutableSetOf()) { it.lane }
+                var lane = 0
+                while (lane in occupied && lane < SELF_DANMAKU_MAX_LANES - 1) lane++
+                val initialElapsed = if (clock.isPlaying) 0f else SELF_DANMAKU_PAUSED_ENTRY_MILLIS
+                selfEntries.add(
+                    ActiveSelfDanmaku(
+                        key = "${dm.id}:${now}:${selfEntries.size}",
+                        text = dm.text,
+                        color = Color(dm.color or 0xFF000000.toInt()),
+                        startTimeMillis = now - initialElapsed.toLong(),
+                        lane = lane,
+                        elapsedMillis = initialElapsed,
+                    ),
+                )
+            }
+        }
     }
 
     // **关掉时整个不进组合**,不是画了个空 —— 帧循环由组合驱动,不进组合就没有那条协程。
@@ -174,8 +224,155 @@ fun PlayerDanmakuLayer(
     } else {
         modifier
     }
-    DanmakuLayer(controller, insetModifier.clipToBounds())
+    Box(insetModifier.clipToBounds()) {
+        DanmakuLayer(controller, Modifier.fillMaxSize())
+        if (!isLive && selfEntries.isNotEmpty()) {
+            SelfDanmakuOverlay(
+                entries = selfEntries,
+                clock = clock,
+                playing = selfPlaying,
+                discontinuityNonce = selfDiscontinuityNonce,
+                fontSizeSp = fontSizeSp,
+                opacity = prefs.opacity,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
 }
+
+private class ActiveSelfDanmaku(
+    val key: String,
+    val text: String,
+    val color: Color,
+    val startTimeMillis: Long,
+    val lane: Int,
+    var elapsedMillis: Float = 0f,
+)
+
+@Composable
+private fun SelfDanmakuOverlay(
+    entries: MutableList<ActiveSelfDanmaku>,
+    clock: DanmakuClock,
+    playing: Boolean,
+    discontinuityNonce: Int,
+    fontSizeSp: Float,
+    opacity: Float,
+    modifier: Modifier = Modifier,
+) {
+    // 仅在 Canvas 绘制阶段读取 frameTick，跳过每帧组合，并按 withFrameNanos 真实帧间隔推进；
+    // 暂停态下直接退出帧循环不空转，由 playing / discontinuityNonce 变化重新唤醒。
+    var frameTick by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(entries.isNotEmpty(), clock, playing, discontinuityNonce) {
+        if (entries.isEmpty()) return@LaunchedEffect
+        val clockPosNow = clock.positionMillis
+        var idx = entries.lastIndex
+        while (idx >= 0) {
+            val entry = entries[idx]
+            val expectedClock = entry.startTimeMillis + entry.elapsedMillis.toLong()
+            if (kotlin.math.abs(clockPosNow - expectedClock) > SELF_DANMAKU_SEEK_TOLERANCE_MILLIS) {
+                entries.removeAt(idx)
+            }
+            idx--
+        }
+        frameTick++
+        if (!playing) return@LaunchedEffect
+
+        var lastFrameNanos = 0L
+        while (entries.isNotEmpty() && clock.isPlaying) {
+            withFrameNanos { frameNanos ->
+                val dtMillis = if (lastFrameNanos == 0L) {
+                    0f
+                } else {
+                    ((frameNanos - lastFrameNanos).coerceIn(0L, 100_000_000L)) / 1_000_000f
+                }
+                lastFrameNanos = frameNanos
+
+                val speed = clock.playbackSpeed.takeIf { it.isFinite() && it > 0f } ?: 1f
+                val clockPos = clock.positionMillis
+
+                var i = entries.lastIndex
+                while (i >= 0) {
+                    val entry = entries[i]
+                    if (dtMillis > 0f) {
+                        entry.elapsedMillis += dtMillis * speed
+                    }
+                    val expectedClock = entry.startTimeMillis + entry.elapsedMillis.toLong()
+                    val jumped = kotlin.math.abs(clockPos - expectedClock) > SELF_DANMAKU_SEEK_TOLERANCE_MILLIS
+                    if (entry.elapsedMillis > SELF_DANMAKU_DURATION_MILLIS || jumped) {
+                        entries.removeAt(i)
+                    }
+                    i--
+                }
+                frameTick = frameNanos
+            }
+        }
+    }
+
+    val textMeasurer = rememberTextMeasurer()
+    val alpha = opacity.coerceIn(0.1f, 1f)
+    val style = remember(fontSizeSp, alpha) {
+        DanmakuTextStyle.copy(
+            fontSize = fontSizeSp.sp,
+            shadow = Shadow(
+                color = Color.Black.copy(alpha = 0.85f * alpha),
+                offset = Offset(1.5f, 1.5f),
+                blurRadius = 2.5f,
+            ),
+        )
+    }
+    val measuredLayouts = remember(entries.toList(), style, alpha) {
+        entries.associate { entry ->
+            entry.key to textMeasurer.measure(
+                text = entry.text,
+                style = style.copy(color = entry.color.copy(alpha = alpha)),
+                maxLines = 1,
+            )
+        }
+    }
+
+    Canvas(modifier = modifier) {
+        // 读取 frameTick 建立绘制失效订阅，仅重绘不重组。
+        @Suppress("UNUSED_VARIABLE")
+        val tick = frameTick
+        val padH = 6.dp.toPx()
+        val padV = 2.dp.toPx()
+        val topMargin = 8.dp.toPx()
+        val laneGap = 6.dp.toPx()
+        val strokeWidth = 1.dp.toPx()
+        val corner = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+        val borderColor = Color.White.copy(alpha = 0.9f * alpha)
+
+        for (i in 0 until entries.size) {
+            val entry = entries[i]
+            val layout = measuredLayouts[entry.key] ?: continue
+            val progress = (entry.elapsedMillis / SELF_DANMAKU_DURATION_MILLIS.toFloat()).coerceAtLeast(0f)
+            if (progress > 1f) continue
+
+            val boxWidth = layout.size.width + padH * 2f
+            val boxHeight = layout.size.height + padV * 2f
+            val x = size.width - progress * (size.width + boxWidth)
+            val y = topMargin + entry.lane * (boxHeight + laneGap)
+            if (y + boxHeight > size.height) continue
+
+            drawRoundRect(
+                color = borderColor,
+                topLeft = Offset(x, y),
+                size = Size(boxWidth, boxHeight),
+                cornerRadius = corner,
+                style = Stroke(width = strokeWidth),
+            )
+            drawText(
+                textLayoutResult = layout,
+                topLeft = Offset(x + padH, y + padV),
+            )
+        }
+    }
+}
+
+private const val SELF_DANMAKU_DURATION_MILLIS = 6_500L
+private const val SELF_DANMAKU_PAUSED_ENTRY_MILLIS = 1_100f
+private const val SELF_DANMAKU_SEEK_TOLERANCE_MILLIS = 1_500L
+private const val SELF_DANMAKU_MAX_LANES = 4
 
 /**
  * 弹幕的字体,同界面正文(见 [CjkFontFamily])。不给的话引擎用 `TextStyle.Default`,桌面上

@@ -73,3 +73,30 @@ data class FavFolderDto(
     @SerialName("fav_state") val favState: Int = 0,
     @SerialName("media_count") val mediaCount: Int = 0,
 )
+
+/**
+ * `GET x/v3/fav/folder/collected/list` 的 data 节点：订阅的合集与收藏的他人收藏夹。
+ */
+@Serializable
+data class CollectedSeasonPageDto(
+    val count: Int = 0,
+    val list: List<CollectedSeasonDto>? = null,
+    @SerialName("has_more") val hasMore: Boolean = false,
+)
+
+@Serializable
+data class CollectedSeasonDto(
+    val id: Long = 0L,
+    val fid: Long = 0L,
+    val mid: Long = 0L,
+    val attr: Int = 0,
+    val title: String = "",
+    val cover: String = "",
+    val upper: FavUpperDto = FavUpperDto(),
+    val intro: String = "",
+    @SerialName("media_count") val mediaCount: Int = 0,
+    /** 21 为合集（season），11 为收藏的他人收藏夹（folder）。 */
+    val type: Int = 21,
+    /** 1 表示已失效。 */
+    val state: Int = 0,
+)

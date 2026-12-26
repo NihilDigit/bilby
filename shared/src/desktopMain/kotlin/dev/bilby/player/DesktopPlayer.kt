@@ -35,6 +35,8 @@ class DesktopPlayer(
                 handle.option("volume-max", "100")
                 handle.option("volume-gain-max", "24")
                 handle.option("volume-gain-min", "-24")
+                // 画面比例统一由上层 PlayerShell.videoScaleLayout 控制，关闭 mpv 内部加黑边以支持拉伸与强制比例。
+                handle.option("keepaspect", "no")
             },
         )
         mpv = checkNotNull(captured) { "mediamp did not hand out its MPVHandle during construction" }

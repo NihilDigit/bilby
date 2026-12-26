@@ -4,7 +4,10 @@ import dev.bilby.api.BiliResult
 import dev.bilby.api.map
 import dev.bilby.api.toHttpsUrl
 import dev.bilby.appendDistinctBy
+import dev.bilby.data.CollectedSeason
 import dev.bilby.data.CollectionProgressStore
+import dev.bilby.data.FavFolderDetail
+import dev.bilby.data.FavRepository
 import dev.bilby.data.FollowOrder
 import dev.bilby.data.FollowRepository
 import dev.bilby.data.HistoryRepository
@@ -111,6 +114,24 @@ data class NightFollowPickerState(
     val error: StringResource? = null,
 )
 
+@Immutable
+data class NightFavFolderPickerState(
+    val items: List<FavFolderDetail> = emptyList(),
+    val loading: Boolean = false,
+    val appending: Boolean = false,
+    val hasMore: Boolean = true,
+    val error: StringResource? = null,
+)
+
+@Immutable
+data class NightCollectedSeasonPickerState(
+    val items: List<CollectedSeason> = emptyList(),
+    val loading: Boolean = false,
+    val appending: Boolean = false,
+    val hasMore: Boolean = true,
+    val error: StringResource? = null,
+)
+
 /**
  * 「暂停记录观看历史」的三态。
  *
@@ -142,6 +163,7 @@ class SettingsViewModel(
     private val persistScope: CoroutineScope,
     private val followRepository: FollowRepository? = null,
     private val collectionProgressStore: CollectionProgressStore? = null,
+    private val favRepository: FavRepository? = null,
 ) : ViewModel() {
 
     /**
@@ -242,9 +264,19 @@ class SettingsViewModel(
     private val _followPicker = MutableStateFlow(NightFollowPickerState())
     val followPicker: StateFlow<NightFollowPickerState> = _followPicker.asStateFlow()
 
+    private val _favFolderPicker = MutableStateFlow(NightFavFolderPickerState())
+    val favFolderPicker: StateFlow<NightFavFolderPickerState> = _favFolderPicker.asStateFlow()
+
+    private val _collectedSeasonPicker = MutableStateFlow(NightCollectedSeasonPickerState())
+    val collectedSeasonPicker: StateFlow<NightCollectedSeasonPickerState> = _collectedSeasonPicker.asStateFlow()
+
     private var followPage = 0
     private var followGeneration = 0
     private var followJob: Job? = null
+    private var favFolderPage = 0
+    private var favFolderJob: Job? = null
+    private var collectedSeasonPage = 0
+    private var collectedSeasonJob: Job? = null
 
     init {
         // **全部持续收流,不是进页面时读一次快照。** 设置拆成首页加二级页之后,两层是两个
@@ -716,6 +748,133 @@ class SettingsViewModel(
                             loading = false,
                             appending = false,
                             error = result.errorTextRes("夜间模式加载关注列表"),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadFavFoldersIfNeeded() {
+        if (favFolderPage > 0 || _favFolderPicker.value.loading || _favFolderPicker.value.appending) return
+        loadFavFoldersPage(replace = true)
+    }
+
+    fun loadMoreFavFolders() {
+        loadFavFoldersPage(replace = favFolderPage == 0)
+    }
+
+    private fun loadFavFoldersPage(replace: Boolean) {
+        val repo = favRepository ?: run {
+            _favFolderPicker.update { it.copy(loading = false, appending = false, hasMore = false) }
+            return
+        }
+        val current = _favFolderPicker.value
+        if (current.loading || current.appending || (!replace && !current.hasMore)) return
+        val next = if (replace) 1 else favFolderPage + 1
+        _favFolderPicker.update {
+            it.copy(
+                loading = replace || next == 1,
+                appending = !replace && next > 1,
+                error = null,
+            )
+        }
+        favFolderJob?.cancel()
+        favFolderJob = viewModelScope.launch {
+            when (val result = repo.folderPage(next)) {
+                is BiliResult.Ok -> {
+                    favFolderPage = next
+                    val fetched = result.value.items
+                    _favFolderPicker.update {
+                        it.copy(
+                            items = if (replace) {
+                                fetched.distinctBy(FavFolderDetail::id)
+                            } else {
+                                it.items.appendDistinctBy(fetched, FavFolderDetail::id)
+                            },
+                            hasMore = result.value.hasMore,
+                            loading = false,
+                            appending = false,
+                            error = null,
+                        )
+                    }
+                }
+
+                is BiliResult.ApiError, is BiliResult.Failure -> {
+                    _favFolderPicker.update {
+                        it.copy(
+                            loading = false,
+                            appending = false,
+                            error = result.errorTextRes("定时白名单加载收藏夹列表"),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadCollectedSeasonsIfNeeded() {
+        if (collectedSeasonPage > 0 || _collectedSeasonPicker.value.loading || _collectedSeasonPicker.value.appending) {
+            return
+        }
+        loadCollectedSeasonsPage(replace = true)
+    }
+
+    fun loadMoreCollectedSeasons() {
+        loadCollectedSeasonsPage(replace = collectedSeasonPage == 0)
+    }
+
+    private fun loadCollectedSeasonsPage(replace: Boolean) {
+        val repo = favRepository ?: run {
+            _collectedSeasonPicker.update { it.copy(loading = false, appending = false, hasMore = false) }
+            return
+        }
+        val current = _collectedSeasonPicker.value
+        if (current.loading || current.appending || (!replace && !current.hasMore)) return
+        val next = if (replace) 1 else collectedSeasonPage + 1
+        _collectedSeasonPicker.update {
+            it.copy(
+                loading = replace || next == 1,
+                appending = !replace && next > 1,
+                error = null,
+            )
+        }
+        collectedSeasonJob?.cancel()
+        collectedSeasonJob = viewModelScope.launch {
+            when (val result = repo.collectedSeasonPage(next)) {
+                is BiliResult.Ok -> {
+                    collectedSeasonPage = next
+                    val fetched = result.value.items.filterNot { it.invalid }
+                    val merged = if (replace) {
+                        fetched.distinctBy { s -> s.isSeason to s.id }
+                    } else {
+                        _collectedSeasonPicker.value.items.appendDistinctBy(fetched) { s -> s.isSeason to s.id }
+                    }
+                    val hasMore = result.value.hasMore
+                    if (merged.isEmpty() && hasMore) {
+                        _collectedSeasonPicker.update {
+                            it.copy(items = merged, hasMore = true, loading = false, appending = false, error = null)
+                        }
+                        loadCollectedSeasonsPage(replace = false)
+                    } else {
+                        _collectedSeasonPicker.update {
+                            it.copy(
+                                items = merged,
+                                hasMore = hasMore,
+                                loading = false,
+                                appending = false,
+                                error = null,
+                            )
+                        }
+                    }
+                }
+
+                is BiliResult.ApiError, is BiliResult.Failure -> {
+                    _collectedSeasonPicker.update {
+                        it.copy(
+                            loading = false,
+                            appending = false,
+                            error = result.errorTextRes("定时白名单加载订阅合集列表"),
                         )
                     }
                 }

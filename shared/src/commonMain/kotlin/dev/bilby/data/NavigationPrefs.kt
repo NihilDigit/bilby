@@ -13,6 +13,7 @@ enum class StartupDestination {
     Library,
     ToView,
     FavFolders,
+    CollectedSeasons,
     History,
     Offline,
     ;
@@ -22,7 +23,7 @@ enum class StartupDestination {
             Feed -> RootTabId.Feed
             Search -> RootTabId.Search
             Library -> RootTabId.Library
-            ToView, FavFolders, History, Offline -> null
+            ToView, FavFolders, CollectedSeasons, History, Offline -> null
         }
 
     val isLibrarySubDestination: Boolean
@@ -50,6 +51,7 @@ enum class RailUtilityId {
     Dynamics,
     Messages,
     FavFolders,
+    CollectedSeasons,
     Offline,
     History,
     ToView,
@@ -63,6 +65,15 @@ enum class FeedUpStripPosition {
     Right,
 }
 
+@Serializable
+enum class LibrarySectionId {
+    History,
+    ToView,
+    FavFolders,
+    CollectedSeasons,
+    Offline,
+}
+
 @Immutable
 @Serializable
 data class NavigationPrefs(
@@ -71,6 +82,7 @@ data class NavigationPrefs(
     val primaryTabs: List<RootTabId> = DefaultPrimaryTabs,
     val railUtilities: List<RailUtilityId> = DefaultRailUtilities,
     val feedUpStripPosition: FeedUpStripPosition = FeedUpStripPosition.Right,
+    val hiddenLibrarySections: Set<LibrarySectionId> = emptySet(),
 ) {
     /**
      * 强校验与修复护栏：
@@ -155,6 +167,11 @@ data class NavigationPrefs(
 
     fun withFeedUpStripPosition(position: FeedUpStripPosition): NavigationPrefs =
         copy(feedUpStripPosition = position).sanitize()
+
+    fun setLibrarySectionVisible(section: LibrarySectionId, visible: Boolean): NavigationPrefs {
+        val next = if (visible) hiddenLibrarySections - section else hiddenLibrarySections + section
+        return copy(hiddenLibrarySections = next).sanitize()
+    }
 
     companion object {
         val DefaultPrimaryTabs = listOf(

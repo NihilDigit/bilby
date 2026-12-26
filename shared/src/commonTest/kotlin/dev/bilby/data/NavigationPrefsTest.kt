@@ -26,6 +26,7 @@ class NavigationPrefsTest {
             prefs.railUtilities,
         )
         assertEquals(FeedUpStripPosition.Right, prefs.feedUpStripPosition)
+        assertTrue(prefs.hiddenLibrarySections.isEmpty())
     }
 
     @Test
@@ -36,17 +37,23 @@ class NavigationPrefsTest {
             railUtilities = listOf(
                 RailUtilityId.Pushes,
                 RailUtilityId.FavFolders,
+                RailUtilityId.CollectedSeasons,
                 RailUtilityId.History,
                 RailUtilityId.Offline,
                 RailUtilityId.Settings,
                 RailUtilityId.ToView,
             ),
             feedUpStripPosition = FeedUpStripPosition.Left,
+            hiddenLibrarySections = setOf(LibrarySectionId.History, LibrarySectionId.Offline),
         )
         val encoded = encodeNavigationPrefs(custom)
         val decoded = decodeNavigationPrefs(encoded)
         assertEquals(custom.sanitize(), decoded)
         assertEquals(FeedUpStripPosition.Left, decoded.feedUpStripPosition)
+        assertEquals(setOf(LibrarySectionId.History, LibrarySectionId.Offline), decoded.hiddenLibrarySections)
+
+        val restored = decoded.setLibrarySectionVisible(LibrarySectionId.History, visible = true)
+        assertEquals(setOf(LibrarySectionId.Offline), restored.hiddenLibrarySections)
 
         val topStrip = custom.withFeedUpStripPosition(FeedUpStripPosition.Top)
         assertEquals(topStrip, decodeNavigationPrefs(encodeNavigationPrefs(topStrip)))

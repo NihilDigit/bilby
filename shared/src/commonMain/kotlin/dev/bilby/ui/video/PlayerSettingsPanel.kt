@@ -82,6 +82,7 @@ import dev.bilby.ui.theme.rememberClockFont
 import dev.bilby.ui.theme.tabular
 import dev.bilby.ui.player.SleepTimerCompactSection
 import dev.bilby.ui.player.SleepTimerStandaloneContent
+import dev.bilby.ui.player.VideoScaleMode
 import dev.bilby.ui.player.formatSpeed
 import dev.bilby.ui.player.speedHundredths
 import dev.bilby.ui.player.speedNumber
@@ -131,6 +132,8 @@ internal fun PlayerSettingsContent(
     itemRemainingMillis: Long? = null,
     onSleepTimer: ((SleepTimerMode) -> Unit)? = null,
     onSleepTimerAdjust: (Int) -> Unit = {},
+    scaleMode: VideoScaleMode = VideoScaleMode.Original,
+    onScaleModeChange: ((VideoScaleMode) -> Unit)? = null,
     onDismiss: () -> Unit = {},
     /** 只画这一段(全屏控制条上的 chip 打开的)。null 画整块。 */
     only: PlayerSettingsSection? = null,
@@ -169,6 +172,13 @@ internal fun PlayerSettingsContent(
 
         if (only == null || only == PlayerSettingsSection.Quality) {
             QualitySection(qualities, currentQuality, onQualityChange, titled)
+        }
+
+        if (only == null && onScaleModeChange != null) {
+            VideoScaleSection(
+                scaleMode = scaleMode,
+                onScaleModeChange = onScaleModeChange,
+            )
         }
 
         // 音质:列这次真下发了的几条音轨(见 SelectedStreams.audioOptions),规则同画质那一段。
@@ -940,6 +950,22 @@ private fun DanmakuSettingsSection(prefs: DanmakuPrefs, editor: DanmakuPrefsEdit
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = Spacing.Cozy)
+            .toggleable(value = prefs.pauseOnEdit, role = Role.Switch, onValueChange = editor::setPauseOnEdit),
+    ) {
+        Text(
+            stringResource(Res.string.settings_danmaku_pause_on_edit),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(checked = prefs.pauseOnEdit, onCheckedChange = null)
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = Spacing.Tight)
             .toggleable(value = prefs.inPip, role = Role.Switch, onValueChange = editor::setInPip),
     ) {
         Text(
@@ -951,6 +977,34 @@ private fun DanmakuSettingsSection(prefs: DanmakuPrefs, editor: DanmakuPrefsEdit
         // 整行可点,开关本身不再单独接点击,否则一次点击会被两处各处理一遍。
         Switch(checked = prefs.inPip, onCheckedChange = null)
     }
+}
+
+@Composable
+private fun VideoScaleSection(
+    scaleMode: VideoScaleMode,
+    onScaleModeChange: (VideoScaleMode) -> Unit,
+) {
+    SectionTitle(stringResource(Res.string.player_video_scale))
+    val original = stringResource(Res.string.player_video_scale_original)
+    val crop = stringResource(Res.string.player_video_scale_crop)
+    val stretch = stringResource(Res.string.player_video_scale_stretch)
+    val ratio16x9 = stringResource(Res.string.player_video_scale_16_9)
+    val ratio4x3 = stringResource(Res.string.player_video_scale_4_3)
+    ChoiceGrid(
+        options = VideoScaleMode.entries,
+        selected = { it == scaleMode },
+        onSelect = onScaleModeChange,
+        label = { mode ->
+            when (mode) {
+                VideoScaleMode.Original -> original
+                VideoScaleMode.Crop -> crop
+                VideoScaleMode.Stretch -> stretch
+                VideoScaleMode.Ratio16x9 -> ratio16x9
+                VideoScaleMode.Ratio4x3 -> ratio4x3
+            }
+        },
+        columns = 3,
+    )
 }
 
 /**

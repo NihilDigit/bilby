@@ -22,6 +22,27 @@ data class WhitelistedUp(
     val faceUrl: String = "",
 )
 
+/** 定时白名单下允许访问的一个收藏夹。 */
+@Serializable
+data class WhitelistedFavFolder(
+    val id: Long,
+    val title: String,
+    val coverUrl: String = "",
+    val count: Int = 0,
+)
+
+/** 定时白名单下允许访问的一个订阅合集或收藏的他人收藏夹。 */
+@Serializable
+data class WhitelistedCollectedSeason(
+    val id: Long,
+    val upMid: Long = 0L,
+    val upName: String = "",
+    val title: String,
+    val coverUrl: String = "",
+    val mediaCount: Int = 0,
+    val isSeason: Boolean = true,
+)
+
 /**
  * 单条定时白名单时段规则。
  *
@@ -37,9 +58,20 @@ data class ScheduleRule(
     val endMinuteOfDay: Int = DEFAULT_NIGHT_END_MINUTE,
     val daysOfWeek: Set<Int> = emptySet(),
     val allowedUps: List<WhitelistedUp> = emptyList(),
+    val allowedFavFolders: List<WhitelistedFavFolder> = emptyList(),
+    val allowedCollectedSeasons: List<WhitelistedCollectedSeason> = emptyList(),
 ) {
     val allowedMids: Set<Long>
         get() = allowedUps.mapTo(HashSet()) { it.mid }
+
+    val allowedFavFolderIds: Set<Long>
+        get() = allowedFavFolders.mapTo(HashSet()) { it.id }
+
+    val allowedCollectedSeasonKeys: Set<Pair<Boolean, Long>>
+        get() = allowedCollectedSeasons.mapTo(HashSet()) { it.isSeason to it.id }
+
+    val hasAnyWhitelist: Boolean
+        get() = allowedUps.isNotEmpty() || allowedFavFolders.isNotEmpty() || allowedCollectedSeasons.isNotEmpty()
 
     fun normalized(): ScheduleRule = copy(
         name = name.trim(),
@@ -47,6 +79,8 @@ data class ScheduleRule(
         endMinuteOfDay = endMinuteOfDay.coerceIn(0, MINUTES_PER_DAY - 1),
         daysOfWeek = daysOfWeek.filterTo(LinkedHashSet()) { it in 1..7 }.let { if (it.size == 7) emptySet() else it },
         allowedUps = allowedUps.distinctBy { it.mid },
+        allowedFavFolders = allowedFavFolders.distinctBy { it.id },
+        allowedCollectedSeasons = allowedCollectedSeasons.distinctBy { it.isSeason to it.id },
     )
 }
 
@@ -85,10 +119,24 @@ sealed interface NightWindowStatus {
         val window: ActiveNightWindow,
         val activeRules: List<ScheduleRule> = emptyList(),
         val allowedUps: List<WhitelistedUp> = emptyList(),
+        val allowedFavFolders: List<WhitelistedFavFolder> = emptyList(),
+        val allowedCollectedSeasons: List<WhitelistedCollectedSeason> = emptyList(),
         val manual: Boolean = false,
     ) : NightWindowStatus {
         val allowedMids: Set<Long>
             get() = allowedUps.mapTo(HashSet()) { it.mid }
+
+        val allowedFavFolderIds: Set<Long>
+            get() = buildSet {
+                allowedFavFolders.forEach { add(it.id) }
+                allowedCollectedSeasons.filterNot { it.isSeason }.forEach { add(it.id) }
+            }
+
+        val allowedSeasonIds: Set<Long>
+            get() = allowedCollectedSeasons.filter { it.isSeason }.mapTo(HashSet()) { it.id }
+
+        val hasAnyWhitelist: Boolean
+            get() = allowedUps.isNotEmpty() || allowedFavFolders.isNotEmpty() || allowedCollectedSeasons.isNotEmpty()
     }
 }
 
@@ -101,6 +149,34 @@ fun mergeAllowedUps(rules: List<ScheduleRule>): List<WhitelistedUp> {
         for (up in rule.allowedUps) {
             if (seen.add(up.mid)) {
                 result.add(up)
+            }
+        }
+    }
+    return result
+}
+
+fun mergeAllowedFavFolders(rules: List<ScheduleRule>): List<WhitelistedFavFolder> {
+    if (rules.isEmpty()) return emptyList()
+    val seen = HashSet<Long>()
+    val result = ArrayList<WhitelistedFavFolder>()
+    for (rule in rules) {
+        for (folder in rule.allowedFavFolders) {
+            if (seen.add(folder.id)) {
+                result.add(folder)
+            }
+        }
+    }
+    return result
+}
+
+fun mergeAllowedCollectedSeasons(rules: List<ScheduleRule>): List<WhitelistedCollectedSeason> {
+    if (rules.isEmpty()) return emptyList()
+    val seen = HashSet<Pair<Boolean, Long>>()
+    val result = ArrayList<WhitelistedCollectedSeason>()
+    for (rule in rules) {
+        for (season in rule.allowedCollectedSeasons) {
+            if (seen.add(season.isSeason to season.id)) {
+                result.add(season)
             }
         }
     }
@@ -265,6 +341,8 @@ fun evaluateNightMode(
             ),
             activeRules = combinedRules,
             allowedUps = mergeAllowedUps(combinedRules),
+            allowedFavFolders = mergeAllowedFavFolders(combinedRules),
+            allowedCollectedSeasons = mergeAllowedCollectedSeasons(combinedRules),
             manual = scheduledWindow == null || !prefs.enabled,
         )
     }
@@ -282,6 +360,8 @@ fun evaluateNightMode(
             window = window,
             activeRules = scheduledRules,
             allowedUps = mergeAllowedUps(scheduledRules),
+            allowedFavFolders = mergeAllowedFavFolders(scheduledRules),
+            allowedCollectedSeasons = mergeAllowedCollectedSeasons(scheduledRules),
             manual = false,
         )
     }
@@ -290,7 +370,7 @@ fun evaluateNightMode(
 /**
  * 判定从 [current] 变更为 [next] 是否会放宽当前正在生效的限制：
  * - 当前未生效时，任何修改均无需 30 秒长按守卫；
- * - 当前生效中若变更后不再生效、生效结束时间被提前、或在非空白名单基础上新增了原本不允许的 UP 主，则需要守卫。
+ * - 当前生效中若变更后不再生效、生效结束时间被提前、或在非空白名单基础上新增了原本不允许的 UP 主/收藏夹/订阅合集，则需要守卫。
  */
 fun relaxesActiveRestriction(
     current: NightModePrefs,
@@ -302,8 +382,11 @@ fun relaxesActiveRestriction(
     val nextStatus = evaluateNightMode(next, nowEpochMillis, zoneId)
     if (nextStatus !is NightWindowStatus.Active) return true
     if (nextStatus.window.endEpochMillis < curStatus.window.endEpochMillis) return true
-    if (curStatus.allowedUps.isNotEmpty() && nextStatus.allowedUps.any { it.mid !in curStatus.allowedMids }) {
-        return true
+    if (curStatus.hasAnyWhitelist) {
+        if (nextStatus.allowedUps.any { it.mid !in curStatus.allowedMids }) return true
+        if (nextStatus.allowedFavFolders.any { it.id !in curStatus.allowedFavFolderIds }) return true
+        val curSeasonKeys = curStatus.allowedCollectedSeasons.mapTo(HashSet()) { it.isSeason to it.id }
+        if (nextStatus.allowedCollectedSeasons.any { (it.isSeason to it.id) !in curSeasonKeys }) return true
     }
     return false
 }

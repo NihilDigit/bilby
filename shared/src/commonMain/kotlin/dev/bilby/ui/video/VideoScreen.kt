@@ -516,14 +516,18 @@ fun VideoScreen(
         state = audioState.queue,
     )
 
-    /**
-     * 打开发弹幕的输入层。**不暂停**:暂停就得在关闭时决定要不要接着放,而"打开前在不在播"
-     * 的快照看不到输入期间从通知栏按下的暂停,靠服务猜用户本意的那一版已经删掉了
-     * (见 AudioPlaybackService.resumeFrame)。
-     */
+    /** 本次打开弹幕输入层时是否由它主动暂停了播放（对齐 animeko `DanmakuEditor`）。 */
+    var didSetPausedForDanmaku by rememberSaveable { mutableStateOf(false) }
+
     val openDanmakuInput: () -> Unit = {
-        danmakuProgress = active?.currentPosition?.coerceAtLeast(0L) ?: 0L
-        danmakuInputOpen = true
+        if (!danmakuInputOpen) {
+            danmakuProgress = active?.currentPosition?.coerceAtLeast(0L) ?: 0L
+            if (danmakuPrefs.pauseOnEdit && active?.playWhenReady == true) {
+                didSetPausedForDanmaku = true
+                active.pause()
+            }
+            danmakuInputOpen = true
+        }
     }
 
     /**
@@ -532,7 +536,19 @@ fun VideoScreen(
      */
     val closeDanmakuInput: () -> Unit = {
         danmakuInputOpen = false
+        if (didSetPausedForDanmaku) {
+            didSetPausedForDanmaku = false
+            active?.play()
+        }
         onDanmakuSendConsumed()
+    }
+
+    // 切视频或切分 P 时清除旧暂停标记并同步弹幕时间戳，避免把旧分 P 时间点发到新分 P。
+    LaunchedEffect(bvid, currentCid) {
+        didSetPausedForDanmaku = false
+        if (danmakuInputOpen) {
+            danmakuProgress = active?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        }
     }
 
     // 发出去了就关面板并清草稿。**清草稿只在这里**:失败时留着,人改一个字就能再发一次。
@@ -873,7 +889,14 @@ fun VideoScreen(
     }
     val immersive = fullscreen || inPip
     val pip = rememberPictureInPicture()
-    val playerPinned = playing || immersive || expandedLayout || speedController.active
+    // 输入期间若用户手动恢复了播放，立刻清除自动暂停标记，防止失焦时反向干预手动播停。
+    LaunchedEffect(danmakuInputOpen, playing) {
+        if (danmakuInputOpen && playing && didSetPausedForDanmaku) {
+            didSetPausedForDanmaku = false
+        }
+    }
+
+    val playerPinned = playing || immersive || expandedLayout || speedController.active || danmakuInputOpen
     val playerScroll = rememberCollapsingHeaderState { !playerPinned }
     // 画面收到底时留下一条快捷播放条的高度,那块位置由它占住(见 QuickPlayBar)。
     // 收不干净是有意的:收干净之后"把画面拿回来"就没有入口了,只能靠一路往回滚。
@@ -1626,10 +1649,11 @@ fun VideoScreen(
     }
     }
 
-    // 全屏下不给:那时标签行根本不组合,而横屏起键盘会铺掉大半个画面 —— 发弹幕要看着画面发,
-    // 盖掉画面就没有可发的对象了。写到一半转进全屏,就当退出输入(草稿留着)。
-    LaunchedEffect(fullscreen) {
-        if (fullscreen && danmakuInputOpen) closeDanmakuInput()
+    // 单栏切入全屏或进入听视频时退出弹幕输入；双栏下控制条输入框随 movableContentOf 保留焦点，不强制关闭。
+    LaunchedEffect(fullscreen, listening, expandedLayout) {
+        if (((fullscreen && !expandedLayout) || listening) && danmakuInputOpen) {
+            closeDanmakuInput()
+        }
     }
     }
 

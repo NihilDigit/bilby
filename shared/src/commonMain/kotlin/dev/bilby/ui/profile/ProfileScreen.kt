@@ -35,9 +35,11 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mail
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PeopleAlt
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -45,6 +47,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.carousel.CarouselDefaults
@@ -85,10 +88,12 @@ import androidx.lifecycle.viewModelScope
 import dev.bilby.api.BiliResult
 import dev.bilby.data.AccountInfo
 import dev.bilby.data.AccountRepository
+import dev.bilby.data.CollectedSeason
 import dev.bilby.data.FavFolderDetail
 import dev.bilby.data.FavRepository
 import dev.bilby.data.HistoryItem
 import dev.bilby.data.HistoryRepository
+import dev.bilby.data.LibrarySectionId
 import dev.bilby.data.ToViewItem
 import dev.bilby.data.ToViewRepository
 import dev.bilby.offline.OfflineDownloader
@@ -110,6 +115,7 @@ import dev.bilby.ui.components.LevelBadge
 import dev.bilby.ui.components.LocalCopyNotice
 import dev.bilby.ui.components.MediaBadge
 import dev.bilby.ui.components.MetaSeparator
+import dev.bilby.ui.components.PaneSheet
 import dev.bilby.ui.components.SkeletonLine
 import dev.bilby.ui.components.SkeletonPulse
 import dev.bilby.ui.components.TopBarRefreshButton
@@ -120,6 +126,7 @@ import dev.bilby.ui.components.plainTextClip
 import dev.bilby.ui.components.skeleton
 import dev.bilby.ui.components.verticalWheelScrollsRow
 import dev.bilby.ui.errorTextRes
+import dev.bilby.ui.fav.collectedSeasonMeta
 import dev.bilby.ui.fav.favFolderMeta
 import dev.bilby.ui.history.toRowUi
 import dev.bilby.ui.isAtLeast
@@ -162,6 +169,7 @@ data class ProfileUiState(
     val history: ProfilePreviewState<HistoryItem> = ProfilePreviewState(),
     val toView: ProfilePreviewState<ToViewItem> = ProfilePreviewState(),
     val favFolders: ProfilePreviewState<FavFolderDetail> = ProfilePreviewState(),
+    val collectedSeasons: ProfilePreviewState<CollectedSeason> = ProfilePreviewState(),
     /**
      * 已缓存的视频。**没有 loading 也没有 error** —— 它读的是本地目录,由
      * [dev.bilby.offline.OfflineDownloader] 常驻持有,不存在"正在拉"这个状态。
@@ -188,7 +196,8 @@ class ProfileViewModel(
     val state: StateFlow<ProfileUiState> = _state.asStateFlow()
 
     init {
-        refresh()
+        // 仅冷启动拉取账号信息（供宽屏左侧导航轨头像使用）；四个货架预览由 ProfilePane 按可见区块按需拉取。
+        retryAccount()
         viewModelScope.launch {
             offlineDownloader.items.collect { items -> _state.update { it.copy(offline = items) } }
         }
@@ -203,11 +212,12 @@ class ProfileViewModel(
         }
     }
 
-    fun refresh() {
+    fun refresh(hiddenSections: Set<LibrarySectionId> = emptySet()) {
         retryAccount()
-        retryHistory()
-        retryToView()
-        retryFavFolders()
+        if (LibrarySectionId.History !in hiddenSections) retryHistory()
+        if (LibrarySectionId.ToView !in hiddenSections) retryToView()
+        if (LibrarySectionId.FavFolders !in hiddenSections) retryFavFolders()
+        if (LibrarySectionId.CollectedSeasons !in hiddenSections) retryCollectedSeasons()
     }
 
     fun retryAccount() {
@@ -271,6 +281,26 @@ class ProfileViewModel(
             }
         }
     }
+
+    fun retryCollectedSeasons() {
+        _state.update { it.copy(collectedSeasons = it.collectedSeasons.copy(loading = true, error = null)) }
+        viewModelScope.launch {
+            when (val result = favRepository.collectedSeasonPage(1)) {
+                is BiliResult.Ok -> _state.update {
+                    it.copy(collectedSeasons = it.collectedSeasons.copy(loading = false, items = result.value.items))
+                }
+
+                else -> _state.update {
+                    it.copy(
+                        collectedSeasons = it.collectedSeasons.copy(
+                            loading = false,
+                            error = result.errorTextRes("取订阅合集列表"),
+                        ),
+                    )
+                }
+            }
+        }
+    }
 }
 
 private const val ShelfMaxCount = 10
@@ -299,6 +329,8 @@ fun ProfileScreen(
     onOpenFavFolder: (FavFolderDetail) -> Unit,
     /** 进收藏夹列表页。新建、改名、删除收藏夹都在那里。 */
     onOpenFavFolders: () -> Unit,
+    onOpenCollectedSeason: (CollectedSeason) -> Unit = {},
+    onOpenCollectedSeasons: () -> Unit = {},
     onSettingsClick: () -> Unit,
     /** 点账号那一块进自己的空间。 */
     onOpenSelf: (Long) -> Unit,
@@ -306,6 +338,9 @@ fun ProfileScreen(
     onRetryHistory: () -> Unit,
     onRetryToView: () -> Unit,
     onRetryFavFolders: () -> Unit,
+    onRetryCollectedSeasons: () -> Unit = {},
+    hiddenSections: Set<LibrarySectionId> = emptySet(),
+    onSetSectionVisible: ((LibrarySectionId, Boolean) -> Unit)? = null,
     onRefresh: (() -> Unit)? = null,
     /** 每变一次就回到顶部。重按底栏上当前这一格时由 MainActivity 递增。 */
     scrollToTop: Int = 0,
@@ -326,9 +361,19 @@ fun ProfileScreen(
     val wide = rememberBilbyWindowSize().isAtLeast(BilbyWindowSize.Expanded)
     val pinnedHeader = LocalIsDesktopWindow.current
     val headerTitle = stringResource(if (showAccountHeader) Res.string.tab_profile else Res.string.tab_library)
-    val headerRefreshing = (state.history.loading && state.history.items.isNotEmpty()) ||
-        (state.toView.loading && state.toView.items.isNotEmpty()) ||
-        (state.favFolders.loading && state.favFolders.items.isNotEmpty())
+    var customizeOpen by remember { mutableStateOf(false) }
+
+    val showHistory = LibrarySectionId.History !in hiddenSections
+    val showToView = LibrarySectionId.ToView !in hiddenSections
+    val showFavFolders = LibrarySectionId.FavFolders !in hiddenSections
+    val showCollectedSeasons = LibrarySectionId.CollectedSeasons !in hiddenSections
+    val showOffline = LibrarySectionId.Offline !in hiddenSections
+    val allHidden = !showHistory && !showToView && !showFavFolders && !showCollectedSeasons && !showOffline
+
+    val headerRefreshing = (showHistory && state.history.loading && state.history.items.isNotEmpty()) ||
+        (showToView && state.toView.loading && state.toView.items.isNotEmpty()) ||
+        (showFavFolders && state.favFolders.loading && state.favFolders.items.isNotEmpty()) ||
+        (showCollectedSeasons && state.collectedSeasons.loading && state.collectedSeasons.items.isNotEmpty())
 
     Column(
         modifier = modifier
@@ -340,6 +385,7 @@ fun ProfileScreen(
                 title = headerTitle,
                 refreshing = headerRefreshing,
                 onRefresh = onRefresh,
+                onCustomize = onSetSectionVisible?.let { { customizeOpen = true } },
             )
         }
         Column(
@@ -353,6 +399,7 @@ fun ProfileScreen(
                     title = headerTitle,
                     refreshing = headerRefreshing,
                     onRefresh = onRefresh,
+                    onCustomize = onSetSectionVisible?.let { { customizeOpen = true } },
                 )
             }
             if (showAccountHeader) {
@@ -370,19 +417,64 @@ fun ProfileScreen(
                 Spacer(Modifier.height(Spacing.Hair))
             }
 
-            HistorySection(state.history, wide, onVideoClick, onOpenHistory, onRetryHistory)
-            ToViewSection(state.toView, wide, onToViewItemClick, onOpenToView, onRetryToView)
-            FavFoldersSection(state.favFolders, wide, onOpenFavFolder, onOpenFavFolders, onRetryFavFolders)
-            OfflineSection(state.offline, state.offlineUsedBytes, wide, onOfflineItemClick, onOpenOffline)
+            if (showHistory) {
+                HistorySection(state.history, wide, onVideoClick, onOpenHistory, onRetryHistory)
+            }
+            if (showToView) {
+                ToViewSection(state.toView, wide, onToViewItemClick, onOpenToView, onRetryToView)
+            }
+            if (showFavFolders) {
+                FavFoldersSection(state.favFolders, wide, onOpenFavFolder, onOpenFavFolders, onRetryFavFolders)
+            }
+            if (showCollectedSeasons) {
+                CollectedSeasonsSection(
+                    state.collectedSeasons,
+                    wide,
+                    onOpenCollectedSeason,
+                    onOpenCollectedSeasons,
+                    onRetryCollectedSeasons,
+                )
+            }
+            if (showOffline) {
+                OfflineSection(state.offline, state.offlineUsedBytes, wide, onOfflineItemClick, onOpenOffline)
+            }
+            if (allHidden) {
+                InlineSectionMessage(stringResource(Res.string.profile_customize_empty))
+            }
 
             Spacer(Modifier.height(Spacing.Comfortable))
+        }
+    }
+
+    if (customizeOpen && onSetSectionVisible != null) {
+        PaneSheet(
+            onDismissRequest = { customizeOpen = false },
+            title = stringResource(Res.string.profile_customize_title),
+            skipPartiallyExpanded = true,
+        ) {
+            LibraryCustomizeSheetBody(
+                hiddenSections = hiddenSections,
+                onSetSectionVisible = { section, visible ->
+                    onSetSectionVisible(section, visible)
+                    if (visible) {
+                        when (section) {
+                            LibrarySectionId.History -> if (state.history.items.isEmpty()) onRetryHistory()
+                            LibrarySectionId.ToView -> if (state.toView.items.isEmpty()) onRetryToView()
+                            LibrarySectionId.FavFolders -> if (state.favFolders.items.isEmpty()) onRetryFavFolders()
+                            LibrarySectionId.CollectedSeasons ->
+                                if (state.collectedSeasons.items.isEmpty()) onRetryCollectedSeasons()
+                            LibrarySectionId.Offline -> Unit
+                        }
+                    }
+                },
+            )
         }
     }
 }
 
 /**
  * 个人页顶栏:与订阅页 [FeedHeader] 保持一致的轻量结构——左侧页面标题及键鼠刷新按钮、中间桌面拖动区，
- * 右侧仅保留窗口控制按钮。
+ * 右侧放置自定义入口与窗口控制按钮。
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -390,6 +482,7 @@ private fun ProfileHeader(
     title: String,
     refreshing: Boolean = false,
     onRefresh: (() -> Unit)? = null,
+    onCustomize: (() -> Unit)? = null,
 ) {
     val captionSlot = rememberCaptionSlot()
     Row(
@@ -424,8 +517,72 @@ private fun ProfileHeader(
                 .height(CaptionDragHeight)
                 .windowDragArea(captionSlot.atTop),
         )
+        if (onCustomize != null) {
+            val customizeLabel = stringResource(Res.string.profile_customize_action)
+            BilbyTooltip(customizeLabel) {
+                IconButton(onClick = onCustomize) {
+                    Icon(
+                        imageVector = Icons.Outlined.Tune,
+                        contentDescription = customizeLabel,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
         captionSlot.buttons?.invoke()
     }
+}
+
+@Composable
+private fun LibraryCustomizeSheetBody(
+    hiddenSections: Set<LibrarySectionId>,
+    onSetSectionVisible: (LibrarySectionId, Boolean) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Spacing.Comfortable)
+            .padding(bottom = Spacing.Comfortable),
+        verticalArrangement = Arrangement.spacedBy(Spacing.Hair),
+    ) {
+        Text(
+            text = stringResource(Res.string.profile_customize_subtitle),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = Spacing.Tight),
+        )
+        for (section in LibrarySectionId.entries) {
+            val visible = section !in hiddenSections
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.medium)
+                    .toggleable(
+                        value = visible,
+                        role = Role.Switch,
+                        onValueChange = { onSetSectionVisible(section, it) },
+                    )
+                    .padding(horizontal = Spacing.Tight, vertical = Spacing.Tight),
+            ) {
+                Text(
+                    text = librarySectionLabel(section),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(checked = visible, onCheckedChange = null)
+            }
+        }
+    }
+}
+
+@Composable
+private fun librarySectionLabel(section: LibrarySectionId): String = when (section) {
+    LibrarySectionId.History -> stringResource(Res.string.history_title)
+    LibrarySectionId.ToView -> stringResource(Res.string.tab_toview)
+    LibrarySectionId.FavFolders -> stringResource(Res.string.fav_folders_title)
+    LibrarySectionId.CollectedSeasons -> stringResource(Res.string.collected_seasons_title)
+    LibrarySectionId.Offline -> stringResource(Res.string.offline_title)
 }
 
 private val AccountAvatarSize = 56.dp
@@ -1563,6 +1720,136 @@ private fun CarouselItemScope.CarouselFavFolderCard(
                     )
                     Text(
                         text = favFolderMeta(folder),
+                        style = MaterialTheme.typography.labelSmall.tabular,
+                        color = FixedColors.OnMedia.copy(alpha = 0.86f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.graphicsLayer {
+                            val ratio = carouselItemDrawInfo.size / carouselItemDrawInfo.maxSize.coerceAtLeast(1f)
+                            alpha = ((ratio - 0.68f) / 0.32f).coerceIn(0f, 1f)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollectedSeasonsSection(
+    state: ProfilePreviewState<CollectedSeason>,
+    wide: Boolean,
+    onOpenSeason: (CollectedSeason) -> Unit,
+    onOpen: () -> Unit,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.padding(bottom = Spacing.Comfortable)) {
+        ShelfTitle(stringResource(Res.string.collected_seasons_title), onSeeAll = onOpen)
+        SectionBody(
+            state = state,
+            onRetry = onRetry,
+            emptyText = stringResource(Res.string.collected_seasons_empty),
+            skeleton = { CarouselSkeleton(wide = wide) },
+        ) { seasons ->
+            ProfileCarousel(items = seasons, wide = wide) { season ->
+                CarouselCollectedSeasonCard(
+                    season = season,
+                    onClick = { if (!season.invalid) onOpenSeason(season) },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
+@Composable
+private fun CarouselItemScope.CarouselCollectedSeasonCard(
+    season: CollectedSeason,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val clipboard = LocalClipboard.current
+    val copyNotice = LocalCopyNotice.current
+    val scope = rememberCoroutineScope()
+    val copyTitleLabel = stringResource(Res.string.action_copy_title)
+    val copiedText = stringResource(Res.string.comment_copied)
+    val cardShape = MaterialTheme.shapes.extraLarge
+
+    ContextMenuBox(
+        onClick = null,
+        menuLabel = stringResource(Res.string.menu_item_actions),
+        modifier = modifier
+            .fillMaxSize()
+            .alpha(if (season.invalid) 0.5f else 1f)
+            .maskClip(cardShape),
+        menu = { close ->
+            DropdownMenuItem(
+                onClick = {
+                    close()
+                    scope.launch {
+                        clipboard.setClipEntry(plainTextClip(copyTitleLabel, season.title))
+                        copyNotice(copiedText)
+                    }
+                },
+                text = { Text(copyTitleLabel) },
+                leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                shape = menuItemShape(0, 1),
+            )
+        },
+    ) { openMenu ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colorScheme.surfaceContainerHigh)
+                .combinedClickable(
+                    role = Role.Button,
+                    onClick = onClick,
+                    onLongClick = openMenu,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (season.coverUrl.isNotEmpty()) {
+                BiliAsyncImage(
+                    url = season.coverUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Outlined.Folder,
+                    contentDescription = null,
+                    tint = colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(36.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        val ratio = carouselItemDrawInfo.size / carouselItemDrawInfo.maxSize.coerceAtLeast(1f)
+                        alpha = ((ratio - 0.52f) / 0.48f).coerceIn(0f, 1f)
+                    }
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, FixedColors.ScrimOnMedia),
+                        ),
+                    )
+                    .padding(horizontal = Spacing.Comfortable, vertical = Spacing.Cozy),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = season.title,
+                        style = MaterialTheme.typography.titleSmallEmphasized,
+                        color = FixedColors.OnMedia,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = collectedSeasonMeta(season),
                         style = MaterialTheme.typography.labelSmall.tabular,
                         color = FixedColors.OnMedia.copy(alpha = 0.86f),
                         maxLines = 1,

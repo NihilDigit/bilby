@@ -319,6 +319,7 @@ class SettingsStore(private val store: DataStore<Preferences>) {
                 StartupDestination.Library -> p[KEY_START_TAB] = StartTab.Profile.name
                 StartupDestination.ToView,
                 StartupDestination.FavFolders,
+                StartupDestination.CollectedSeasons,
                 StartupDestination.History,
                 StartupDestination.Offline,
                 -> Unit
@@ -462,11 +463,16 @@ class SettingsStore(private val store: DataStore<Preferences>) {
             frameRateCap = danmakuFrameRateOf(p[KEY_DANMAKU_FRAME_RATE]),
             inPip = p[KEY_DANMAKU_IN_PIP] ?: true,
             fontScale = (p[KEY_DANMAKU_FONT_SCALE] ?: 1f).coerceIn(DANMAKU_FONT_SCALE_MIN, DANMAKU_FONT_SCALE_MAX),
+            pauseOnEdit = p[KEY_DANMAKU_PAUSE_ON_EDIT] ?: true,
         )
     }
 
     suspend fun saveDanmakuInPip(enabled: Boolean) {
         store.edit { p -> p[KEY_DANMAKU_IN_PIP] = enabled }
+    }
+
+    suspend fun saveDanmakuPauseOnEdit(enabled: Boolean) {
+        store.edit { p -> p[KEY_DANMAKU_PAUSE_ON_EDIT] = enabled }
     }
 
     suspend fun saveDanmakuEnabled(enabled: Boolean) {
@@ -951,6 +957,7 @@ class SettingsStore(private val store: DataStore<Preferences>) {
         private val KEY_DANMAKU_FRAME_RATE = stringPreferencesKey("danmaku_frame_rate")
         private val KEY_DANMAKU_IN_PIP = booleanPreferencesKey("danmaku_in_pip")
         private val KEY_DANMAKU_FONT_SCALE = floatPreferencesKey("danmaku_font_scale")
+        private val KEY_DANMAKU_PAUSE_ON_EDIT = booleanPreferencesKey("danmaku_pause_on_edit")
         private val KEY_EXCLUDED_FEED_MIDS = stringSetPreferencesKey("excluded_feed_mids")
         private val KEY_CONTENT_FILTER_JSON = stringPreferencesKey("content_filter_json")
 
@@ -1359,6 +1366,8 @@ data class DanmakuPrefs(
      * 与内嵌各存一份:形态之间的大小关系由分档给,人要调的只是"整体大一点还是小一点"。
      */
     val fontScale: Float = 1f,
+    /** 打开或聚焦弹幕输入框时自动暂停点播视频，关闭或失焦后若由它暂停则恢复播放。 */
+    val pauseOnEdit: Boolean = true,
 )
 
 data class LlmConfig(
@@ -1392,6 +1401,25 @@ private data class WhitelistedUpDto(
 )
 
 @Serializable
+private data class WhitelistedFavFolderDto(
+    val id: Long,
+    val title: String,
+    val coverUrl: String = "",
+    val count: Int = 0,
+)
+
+@Serializable
+private data class WhitelistedCollectedSeasonDto(
+    val id: Long,
+    val upMid: Long = 0L,
+    val upName: String = "",
+    val title: String,
+    val coverUrl: String = "",
+    val mediaCount: Int = 0,
+    val isSeason: Boolean = true,
+)
+
+@Serializable
 private data class ScheduleRuleDto(
     val id: String,
     val name: String = "",
@@ -1400,6 +1428,8 @@ private data class ScheduleRuleDto(
     val endMinuteOfDay: Int = DEFAULT_NIGHT_END_MINUTE,
     val daysOfWeek: List<Int> = emptyList(),
     val allowedUps: List<WhitelistedUpDto> = emptyList(),
+    val allowedFavFolders: List<WhitelistedFavFolderDto> = emptyList(),
+    val allowedCollectedSeasons: List<WhitelistedCollectedSeasonDto> = emptyList(),
 )
 
 private val NightUpsJson = Json { ignoreUnknownKeys = true }
@@ -1446,6 +1476,25 @@ private fun encodeScheduleRules(rules: List<ScheduleRule>): String =
                 allowedUps = normalized.allowedUps.map {
                     WhitelistedUpDto(mid = it.mid, name = it.name, faceUrl = it.faceUrl.toHttpsUrl())
                 },
+                allowedFavFolders = normalized.allowedFavFolders.map {
+                    WhitelistedFavFolderDto(
+                        id = it.id,
+                        title = it.title,
+                        coverUrl = it.coverUrl.toHttpsUrl(),
+                        count = it.count,
+                    )
+                },
+                allowedCollectedSeasons = normalized.allowedCollectedSeasons.map {
+                    WhitelistedCollectedSeasonDto(
+                        id = it.id,
+                        upMid = it.upMid,
+                        upName = it.upName,
+                        title = it.title,
+                        coverUrl = it.coverUrl.toHttpsUrl(),
+                        mediaCount = it.mediaCount,
+                        isSeason = it.isSeason,
+                    )
+                },
             )
         },
     )
@@ -1466,6 +1515,29 @@ private fun decodeScheduleRules(raw: String?): List<ScheduleRule> {
                     allowedUps = dto.allowedUps
                         .distinctBy { it.mid }
                         .map { WhitelistedUp(mid = it.mid, name = it.name, faceUrl = it.faceUrl.toHttpsUrl()) },
+                    allowedFavFolders = dto.allowedFavFolders
+                        .distinctBy { it.id }
+                        .map {
+                            WhitelistedFavFolder(
+                                id = it.id,
+                                title = it.title,
+                                coverUrl = it.coverUrl.toHttpsUrl(),
+                                count = it.count,
+                            )
+                        },
+                    allowedCollectedSeasons = dto.allowedCollectedSeasons
+                        .distinctBy { it.isSeason to it.id }
+                        .map {
+                            WhitelistedCollectedSeason(
+                                id = it.id,
+                                upMid = it.upMid,
+                                upName = it.upName,
+                                title = it.title,
+                                coverUrl = it.coverUrl.toHttpsUrl(),
+                                mediaCount = it.mediaCount,
+                                isSeason = it.isSeason,
+                            )
+                        },
                 ).normalized()
             }
     }.onFailure {

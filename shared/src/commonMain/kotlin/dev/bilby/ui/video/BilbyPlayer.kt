@@ -74,6 +74,7 @@ import dev.bilby.ui.player.FullscreenButton
 import dev.bilby.ui.player.InlineDanmakuBarMinWidth
 import dev.bilby.ui.player.DanmakuButton
 import dev.bilby.ui.player.PlayerShell
+import dev.bilby.ui.player.VideoScaleMode
 import dev.bilby.ui.player.PlayerVolumeControl
 import dev.bilby.ui.player.PlaybackSpeedController
 import dev.bilby.ui.player.PlayerGestureOptions
@@ -288,6 +289,7 @@ fun BilbyPlayer(
     }
     val effectiveSubtitlePrefs = previewSubtitlePrefs ?: subtitlePrefs
     var danmakuFocusNonce by remember { mutableStateOf(0) }
+    var scaleMode by remember(danmakuCid) { mutableStateOf(VideoScaleMode.Original) }
     val voteUiState = rememberDanmakuVoteUiState(danmakuCid)
     PlayerShell(
         player = player,
@@ -303,6 +305,7 @@ fun BilbyPlayer(
         hideStatusBar = hideStatusBar,
         topScrim = topScrim,
         externalLoading = externalLoading,
+        scaleMode = scaleMode,
         modifier = modifier,
         speedController = speedController,
         showSpeedOverlay = showSpeedOverlay,
@@ -600,6 +603,8 @@ fun BilbyPlayer(
                     itemRemainingMillis = itemRemainingMillis,
                     onSleepTimer = onSleepTimer,
                     onSleepTimerAdjust = onSleepTimerAdjust,
+                    scaleMode = scaleMode,
+                    onScaleModeChange = { scaleMode = it },
                     onDismiss = close,
                     only = settingsOnly,
                     fullHeightHost = largePlayer,

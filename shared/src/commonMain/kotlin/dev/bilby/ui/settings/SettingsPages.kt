@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.Contrast
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Dns
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.outlined.DownloadForOffline
 import androidx.compose.material.icons.outlined.FastForward
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Flag
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.outlined.GridView
@@ -58,6 +60,7 @@ import androidx.compose.material.icons.outlined.Paid
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.PersonOff
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Preview
@@ -135,6 +138,8 @@ import dev.bilby.data.PlayEndMode
 import dev.bilby.data.ScheduleRule
 import dev.bilby.data.SettingsStore
 import dev.bilby.data.SponsorBlockPrefs
+import dev.bilby.data.WhitelistedCollectedSeason
+import dev.bilby.data.WhitelistedFavFolder
 import dev.bilby.data.WhitelistedUp
 import dev.bilby.data.computeNextNightEndEpochMillis
 import dev.bilby.data.evaluateNightMode
@@ -1753,6 +1758,12 @@ fun NightModeSettingsPage(
     onLoadFollowings: () -> Unit,
     onLoadMoreFollowings: () -> Unit,
     onSearchFollowings: (String) -> Unit,
+    favFolderPicker: NightFavFolderPickerState = NightFavFolderPickerState(),
+    onLoadFavFolders: () -> Unit = {},
+    onLoadMoreFavFolders: () -> Unit = {},
+    collectedSeasonPicker: NightCollectedSeasonPickerState = NightCollectedSeasonPickerState(),
+    onLoadCollectedSeasons: () -> Unit = {},
+    onLoadMoreCollectedSeasons: () -> Unit = {},
     onEnabledChange: (Boolean) -> Unit,
     onUpsertRule: (ScheduleRule) -> Unit,
     onRuleEnabledChange: (String, Boolean) -> Unit,
@@ -1880,6 +1891,12 @@ fun NightModeSettingsPage(
                 onLoadFollowings = onLoadFollowings,
                 onLoadMoreFollowings = onLoadMoreFollowings,
                 onSearchFollowings = onSearchFollowings,
+                favFolderPicker = favFolderPicker,
+                onLoadFavFolders = onLoadFavFolders,
+                onLoadMoreFavFolders = onLoadMoreFavFolders,
+                collectedSeasonPicker = collectedSeasonPicker,
+                onLoadCollectedSeasons = onLoadCollectedSeasons,
+                onLoadMoreCollectedSeasons = onLoadMoreCollectedSeasons,
                 onSave = { savedRule ->
                     editingRule = null
                     val normalized = savedRule.normalized()
@@ -2003,13 +2020,27 @@ private fun ScheduleRuleRow(
     val range = formatNightRange(rule.startMinuteOfDay, rule.endMinuteOfDay)
     val daysSummary = formatDaysSummary(rule.daysOfWeek)
     val upCountLabel = stringResource(Res.string.night_mode_rule_up_count, rule.allowedUps.size)
+    val favCountLabel = if (rule.allowedFavFolders.isNotEmpty()) {
+        stringResource(Res.string.night_mode_rule_fav_count, rule.allowedFavFolders.size)
+    } else {
+        null
+    }
+    val seasonCountLabel = if (rule.allowedCollectedSeasons.isNotEmpty()) {
+        stringResource(Res.string.night_mode_rule_season_count, rule.allowedCollectedSeasons.size)
+    } else {
+        null
+    }
     val activeBadge = if (active) stringResource(Res.string.night_mode_rule_active_badge) else null
     val titleText = rule.name.ifBlank { range }
     val subtitleParts = buildList {
         if (activeBadge != null) add(activeBadge)
         if (rule.name.isNotBlank()) add(range)
         add(daysSummary)
-        add(upCountLabel)
+        if (rule.allowedUps.isNotEmpty() || (favCountLabel == null && seasonCountLabel == null)) {
+            add(upCountLabel)
+        }
+        if (favCountLabel != null) add(favCountLabel)
+        if (seasonCountLabel != null) add(seasonCountLabel)
     }
     SettingsSegmentedRow(
         onClick = onClick,
@@ -2050,6 +2081,12 @@ private fun ScheduleRuleEditorSheet(
     onLoadFollowings: () -> Unit,
     onLoadMoreFollowings: () -> Unit,
     onSearchFollowings: (String) -> Unit,
+    favFolderPicker: NightFavFolderPickerState,
+    onLoadFavFolders: () -> Unit,
+    onLoadMoreFavFolders: () -> Unit,
+    collectedSeasonPicker: NightCollectedSeasonPickerState,
+    onLoadCollectedSeasons: () -> Unit,
+    onLoadMoreCollectedSeasons: () -> Unit,
     onSave: (ScheduleRule) -> Unit,
     onDelete: (() -> Unit)?,
     onDismiss: () -> Unit,
@@ -2059,8 +2096,12 @@ private fun ScheduleRuleEditorSheet(
     var endMinute by rememberSaveable { mutableIntStateOf(initialRule.endMinuteOfDay) }
     var daysOfWeek by remember { mutableStateOf(initialRule.daysOfWeek) }
     var allowedUps by remember { mutableStateOf(initialRule.allowedUps) }
+    var allowedFavFolders by remember { mutableStateOf(initialRule.allowedFavFolders) }
+    var allowedCollectedSeasons by remember { mutableStateOf(initialRule.allowedCollectedSeasons) }
     var editingTimeTarget by rememberSaveable { mutableStateOf<TimeEditTarget?>(null) }
     var showUpPicker by rememberSaveable { mutableStateOf(false) }
+    var showFavPicker by rememberSaveable { mutableStateOf(false) }
+    var showSeasonPicker by rememberSaveable { mutableStateOf(false) }
 
     val colors = MaterialTheme.colorScheme
     val dayShortLabels = listOf(
@@ -2104,6 +2145,8 @@ private fun ScheduleRuleEditorSheet(
                                 endMinuteOfDay = endMinute,
                                 daysOfWeek = daysOfWeek,
                                 allowedUps = allowedUps,
+                                allowedFavFolders = allowedFavFolders,
+                                allowedCollectedSeasons = allowedCollectedSeasons,
                             ),
                         )
                     },
@@ -2238,6 +2281,104 @@ private fun ScheduleRuleEditorSheet(
                     }
                 }
             }
+
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.Tight)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = stringResource(Res.string.night_mode_allowed_fav_folders),
+                        style = MaterialTheme.typography.titleSmallEmphasized,
+                        color = colors.onSurface,
+                    )
+                    TextButton(onClick = { showFavPicker = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(Dimens.IconInline),
+                        )
+                        Spacer(Modifier.width(Spacing.Hair))
+                        Text(stringResource(Res.string.night_mode_add_up))
+                    }
+                }
+                if (allowedFavFolders.isEmpty()) {
+                    Text(
+                        text = stringResource(Res.string.night_mode_empty_fav_folders),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = Spacing.Hair),
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                        allowedFavFolders.forEachIndexed { index, folder ->
+                            AllowedWhitelistItemRow(
+                                position = RowPosition(index, allowedFavFolders.size),
+                                title = folder.title,
+                                subtitle = stringResource(Res.string.fav_folder_count, folder.count),
+                                icon = Icons.Outlined.CollectionsBookmark,
+                                onRemove = {
+                                    allowedFavFolders = allowedFavFolders.filterNot { it.id == folder.id }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.Tight)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = stringResource(Res.string.night_mode_allowed_collected_seasons),
+                        style = MaterialTheme.typography.titleSmallEmphasized,
+                        color = colors.onSurface,
+                    )
+                    TextButton(onClick = { showSeasonPicker = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(Dimens.IconInline),
+                        )
+                        Spacer(Modifier.width(Spacing.Hair))
+                        Text(stringResource(Res.string.night_mode_add_up))
+                    }
+                }
+                if (allowedCollectedSeasons.isEmpty()) {
+                    Text(
+                        text = stringResource(Res.string.night_mode_empty_collected_seasons),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = Spacing.Hair),
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                        allowedCollectedSeasons.forEachIndexed { index, season ->
+                            val countText = stringResource(Res.string.fav_folder_count, season.mediaCount)
+                            val sub = if (season.upName.isNotBlank()) {
+                                "${season.upName}$MetaSeparator$countText"
+                            } else {
+                                countText
+                            }
+                            AllowedWhitelistItemRow(
+                                position = RowPosition(index, allowedCollectedSeasons.size),
+                                title = season.title,
+                                subtitle = sub,
+                                icon = Icons.Outlined.VideoLibrary,
+                                onRemove = {
+                                    allowedCollectedSeasons = allowedCollectedSeasons.filterNot {
+                                        it.isSeason == season.isSeason && it.id == season.id
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -2282,6 +2423,34 @@ private fun ScheduleRuleEditorSheet(
             onDismiss = { showUpPicker = false },
         )
     }
+
+    if (showFavPicker) {
+        NightFavFolderPickerSheet(
+            picker = favFolderPicker,
+            initialAllowed = allowedFavFolders,
+            onLoad = onLoadFavFolders,
+            onLoadMore = onLoadMoreFavFolders,
+            onConfirm = { selected ->
+                allowedFavFolders = selected
+                showFavPicker = false
+            },
+            onDismiss = { showFavPicker = false },
+        )
+    }
+
+    if (showSeasonPicker) {
+        NightCollectedSeasonPickerSheet(
+            picker = collectedSeasonPicker,
+            initialAllowed = allowedCollectedSeasons,
+            onLoad = onLoadCollectedSeasons,
+            onLoadMore = onLoadMoreCollectedSeasons,
+            onConfirm = { selected ->
+                allowedCollectedSeasons = selected
+                showSeasonPicker = false
+            },
+            onDismiss = { showSeasonPicker = false },
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -2304,10 +2473,24 @@ fun ScheduleRulePickerSheet(
             itemsIndexed(rules, key = { _, rule -> rule.id }) { index, rule ->
                 val range = formatNightRange(rule.startMinuteOfDay, rule.endMinuteOfDay)
                 val upCount = stringResource(Res.string.night_mode_rule_up_count, rule.allowedUps.size)
+                val favCount = if (rule.allowedFavFolders.isNotEmpty()) {
+                    stringResource(Res.string.night_mode_rule_fav_count, rule.allowedFavFolders.size)
+                } else {
+                    null
+                }
+                val seasonCount = if (rule.allowedCollectedSeasons.isNotEmpty()) {
+                    stringResource(Res.string.night_mode_rule_season_count, rule.allowedCollectedSeasons.size)
+                } else {
+                    null
+                }
                 val title = rule.name.ifBlank { range }
                 val subtitle = buildList {
                     if (rule.name.isNotBlank()) add(range)
-                    add(upCount)
+                    if (rule.allowedUps.isNotEmpty() || (favCount == null && seasonCount == null)) {
+                        add(upCount)
+                    }
+                    if (favCount != null) add(favCount)
+                    if (seasonCount != null) add(seasonCount)
                 }.joinToString(MetaSeparator)
                 SettingsSegmentedRow(
                     onClick = { onSelect(rule) },
@@ -2619,6 +2802,329 @@ private fun NightFollowPickerSheet(
                             hasItems = followPicker.items.isNotEmpty(),
                             error = followPicker.error?.let { stringResource(it) },
                             onRetry = onLoadMoreFollowings,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AllowedWhitelistItemRow(
+    position: RowPosition,
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    onRemove: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    SettingsSegmentedRow(
+        shape = segmentedRowShape(position),
+        containerColor = colors.surfaceContainer,
+        leadingContent = {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.onSurfaceVariant,
+            )
+        },
+        supportingContent = {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        trailingContent = {
+            TextButton(onClick = onRemove) {
+                Text(stringResource(Res.string.night_mode_remove_up))
+            }
+        },
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun NightFavFolderPickerSheet(
+    picker: NightFavFolderPickerState,
+    initialAllowed: List<WhitelistedFavFolder>,
+    onLoad: () -> Unit,
+    onLoadMore: () -> Unit,
+    onConfirm: (List<WhitelistedFavFolder>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    LaunchedEffect(Unit) { onLoad() }
+    var draftSelected by remember { mutableStateOf(initialAllowed.distinctBy { it.id }) }
+    val selectedIds = remember(draftSelected) { draftSelected.mapTo(HashSet()) { it.id } }
+    val listState = rememberLazyListState()
+    val colors = MaterialTheme.colorScheme
+
+    PrefetchNearEnd(
+        state = listState,
+        canLoad = picker.hasMore && !picker.loading && !picker.appending && picker.error == null,
+        onLoadMore = onLoadMore,
+    )
+
+    PaneSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(Res.string.night_mode_allowed_fav_folders),
+        skipPartiallyExpanded = true,
+        footer = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onDismiss) { Text(stringResource(Res.string.action_cancel)) }
+                Spacer(Modifier.width(Spacing.Tight))
+                Button(onClick = { onConfirm(draftSelected) }) {
+                    Text(stringResource(Res.string.action_confirm))
+                }
+            }
+        },
+    ) {
+        when {
+            picker.loading && picker.items.isEmpty() -> {
+                ListSkeleton(
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                    row = { ListItemPersonSkeleton() },
+                )
+            }
+
+            picker.error != null && picker.items.isEmpty() -> {
+                FullScreenError(
+                    message = stringResource(picker.error),
+                    onRetry = onLoad,
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                )
+            }
+
+            picker.items.isEmpty() -> {
+                EmptyState(
+                    message = stringResource(Res.string.fav_folders_empty),
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                )
+            }
+
+            else -> {
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(horizontal = Spacing.Comfortable, vertical = Spacing.Tight),
+                    verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                ) {
+                    val count = picker.items.size
+                    itemsIndexed(picker.items, key = { _, folder -> folder.id }) { index, folder ->
+                        val checked = folder.id in selectedIds
+                        SettingsSegmentedRow(
+                            checked = checked,
+                            onCheckedChange = { nextChecked ->
+                                draftSelected = if (nextChecked) {
+                                    if (folder.id in selectedIds) {
+                                        draftSelected
+                                    } else {
+                                        draftSelected + WhitelistedFavFolder(
+                                            id = folder.id,
+                                            title = folder.title,
+                                            coverUrl = folder.coverUrl.toHttpsUrl(),
+                                            count = folder.count,
+                                        )
+                                    }
+                                } else {
+                                    draftSelected.filterNot { it.id == folder.id }
+                                }
+                            },
+                            shape = segmentedRowShape(RowPosition(index, count)),
+                            containerColor = if (checked) colors.secondaryContainer else colors.surfaceContainer,
+                            contentColor = if (checked) colors.onSecondaryContainer else colors.onSurface,
+                            leadingContentColor = if (checked) colors.onSecondaryContainer else colors.onSurfaceVariant,
+                            trailingContentColor = if (checked) colors.onSecondaryContainer else colors.onSurfaceVariant,
+                            leadingContent = { Icon(Icons.Outlined.Folder, contentDescription = null) },
+                            supportingContent = {
+                                Text(
+                                    text = stringResource(Res.string.fav_folder_count, folder.count),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            trailingContent = { Checkbox(checked = checked, onCheckedChange = null) },
+                            modifier = Modifier.semantics { role = Role.Checkbox },
+                        ) {
+                            Text(
+                                text = folder.title,
+                                style = if (checked) {
+                                    MaterialTheme.typography.bodyLargeEmphasized
+                                } else {
+                                    MaterialTheme.typography.bodyLarge
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    item(key = "footer") {
+                        ListFooter(
+                            appending = picker.appending,
+                            hasMore = picker.hasMore,
+                            hasItems = picker.items.isNotEmpty(),
+                            error = picker.error?.let { stringResource(it) },
+                            onRetry = onLoadMore,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun NightCollectedSeasonPickerSheet(
+    picker: NightCollectedSeasonPickerState,
+    initialAllowed: List<WhitelistedCollectedSeason>,
+    onLoad: () -> Unit,
+    onLoadMore: () -> Unit,
+    onConfirm: (List<WhitelistedCollectedSeason>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    LaunchedEffect(Unit) { onLoad() }
+    var draftSelected by remember { mutableStateOf(initialAllowed.distinctBy { it.isSeason to it.id }) }
+    val selectedKeys = remember(draftSelected) { draftSelected.mapTo(HashSet()) { it.isSeason to it.id } }
+    val listState = rememberLazyListState()
+    val colors = MaterialTheme.colorScheme
+
+    PrefetchNearEnd(
+        state = listState,
+        canLoad = picker.hasMore && !picker.loading && !picker.appending && picker.error == null,
+        onLoadMore = onLoadMore,
+    )
+
+    PaneSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(Res.string.night_mode_allowed_collected_seasons),
+        skipPartiallyExpanded = true,
+        footer = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onDismiss) { Text(stringResource(Res.string.action_cancel)) }
+                Spacer(Modifier.width(Spacing.Tight))
+                Button(onClick = { onConfirm(draftSelected) }) {
+                    Text(stringResource(Res.string.action_confirm))
+                }
+            }
+        },
+    ) {
+        when {
+            picker.loading && picker.items.isEmpty() -> {
+                ListSkeleton(
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                    row = { ListItemPersonSkeleton() },
+                )
+            }
+
+            picker.error != null && picker.items.isEmpty() -> {
+                FullScreenError(
+                    message = stringResource(picker.error),
+                    onRetry = onLoad,
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                )
+            }
+
+            picker.items.isEmpty() && !picker.hasMore -> {
+                EmptyState(
+                    message = stringResource(Res.string.collected_seasons_empty),
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                )
+            }
+
+            else -> {
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(horizontal = Spacing.Comfortable, vertical = Spacing.Tight),
+                    verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                ) {
+                    val count = picker.items.size
+                    itemsIndexed(picker.items, key = { _, item -> "${item.isSeason}:${item.id}" }) { index, item ->
+                        val key = item.isSeason to item.id
+                        val checked = key in selectedKeys
+                        val countText = stringResource(Res.string.fav_folder_count, item.mediaCount)
+                        val subtitle = if (item.upName.isNotBlank()) {
+                            "${item.upName}$MetaSeparator$countText"
+                        } else {
+                            countText
+                        }
+                        SettingsSegmentedRow(
+                            checked = checked,
+                            onCheckedChange = { nextChecked ->
+                                draftSelected = if (nextChecked) {
+                                    if (key in selectedKeys) {
+                                        draftSelected
+                                    } else {
+                                        draftSelected + WhitelistedCollectedSeason(
+                                            id = item.id,
+                                            upMid = item.upMid,
+                                            upName = item.upName,
+                                            title = item.title,
+                                            coverUrl = item.coverUrl.toHttpsUrl(),
+                                            mediaCount = item.mediaCount,
+                                            isSeason = item.isSeason,
+                                        )
+                                    }
+                                } else {
+                                    draftSelected.filterNot { it.isSeason == item.isSeason && it.id == item.id }
+                                }
+                            },
+                            shape = segmentedRowShape(RowPosition(index, count)),
+                            containerColor = if (checked) colors.secondaryContainer else colors.surfaceContainer,
+                            contentColor = if (checked) colors.onSecondaryContainer else colors.onSurface,
+                            leadingContentColor = if (checked) colors.onSecondaryContainer else colors.onSurfaceVariant,
+                            trailingContentColor = if (checked) colors.onSecondaryContainer else colors.onSurfaceVariant,
+                            leadingContent = { Icon(Icons.Outlined.VideoLibrary, contentDescription = null) },
+                            supportingContent = {
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            trailingContent = { Checkbox(checked = checked, onCheckedChange = null) },
+                            modifier = Modifier.semantics { role = Role.Checkbox },
+                        ) {
+                            Text(
+                                text = item.title,
+                                style = if (checked) {
+                                    MaterialTheme.typography.bodyLargeEmphasized
+                                } else {
+                                    MaterialTheme.typography.bodyLarge
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    item(key = "footer") {
+                        ListFooter(
+                            appending = picker.appending,
+                            hasMore = picker.hasMore,
+                            hasItems = picker.items.isNotEmpty(),
+                            error = picker.error?.let { stringResource(it) },
+                            onRetry = onLoadMore,
                         )
                     }
                 }

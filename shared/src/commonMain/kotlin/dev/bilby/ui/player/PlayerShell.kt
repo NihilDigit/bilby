@@ -2,6 +2,7 @@ package dev.bilby.ui.player
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.draw.clipToBounds
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FiniteAnimationSpec
@@ -434,6 +435,8 @@ fun PlayerShell(
     topBarControlRenderer: (@Composable RowScope.(PlayerPanelItem.Control) -> Unit)? = null,
     /** 当前页已开启且有有效字幕正文:控件隐藏播放期间将位置轮询提高到 150ms,避免字幕延迟半秒或漏句。 */
     activeSubtitles: Boolean = false,
+    /** 当前会话内的画面比例模式，默认保持原始比例。 */
+    scaleMode: VideoScaleMode = VideoScaleMode.Original,
 ) {
     val pipWindow = rememberPipWindow().takeIf { pip }
     val pipClickThrough = pipWindow?.clickThrough == true
@@ -904,12 +907,17 @@ fun PlayerShell(
         // 占位保持容器比例,不跳布局;切回真画面**不做转场**——它和取流、prepare、codec
         // 初始化撞在同一瞬间,加动效只会让"卡"更明显。
         if (attached) {
-            VideoSurface(
-                player = player,
+            Box(
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .then(videoAspect?.let { Modifier.aspectRatio(it) } ?: Modifier.fillMaxSize()),
-            )
+                    .fillMaxSize()
+                    .clipToBounds(),
+                contentAlignment = Alignment.Center,
+            ) {
+                VideoSurface(
+                    player = player,
+                    modifier = Modifier.videoScaleLayout(videoAspect, scaleMode),
+                )
+            }
             // 未知不等于没有帧。Surface 必须先挂载(mpv 的输出初始化依赖它),但不能让未知
             // 比例的画面可见。只按尺寸揭开,不等可能早已发生的 onRenderedFirstFrame。
             if (videoAspect == null) Box(Modifier.fillMaxSize().background(Color.Black))

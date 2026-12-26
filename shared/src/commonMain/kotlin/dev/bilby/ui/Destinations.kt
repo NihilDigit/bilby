@@ -119,7 +119,12 @@ data object ToViewList : Destination
  * @param title 只管顶栏的第一帧;内容接口回来之后顶栏换成它给的名字(可能在别处改过)。
  */
 @Serializable
-data class FavFolderContents(val mediaId: Long, val title: String) : Destination
+data class FavFolderContents(
+    val mediaId: Long,
+    val title: String,
+    /** 是否本人自建收藏夹。收藏的他人收藏夹为只读，隐藏编辑/清理失效/删除入口。 */
+    val editable: Boolean = true,
+) : Destination
 
 /**
  * 收藏夹列表。按 1.1 的机制表对过:内容全是用户自己建的夹子,有限、不排序、不推荐,
@@ -127,6 +132,10 @@ data class FavFolderContents(val mediaId: Long, val title: String) : Destination
  */
 @Serializable
 data object FavFolders : Destination
+
+/** 订阅的合集与收藏的他人收藏夹列表。 */
+@Serializable
+data object CollectedSeasons : Destination
 
 /**
  * 一个合集/系列的目录。按 1.1 的机制表对过:内容是用户自己点开的那一个合集,有限、不排序、
