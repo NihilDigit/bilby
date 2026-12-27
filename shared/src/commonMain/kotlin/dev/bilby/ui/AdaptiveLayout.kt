@@ -188,6 +188,9 @@ expect fun rememberDisplayWidthDp(): Dp
 /** 全局设定的「全屏每行视频数」（3–7，默认 5），由 [BilbyRoot] 从设置注入。 */
 val LocalVideoGridColumns = compositionLocalOf { AppearancePrefs.DEFAULT_VIDEO_GRID_COLUMNS }
 
+/** 窄屏下视频列表是否使用双列卡片（默认 false，保持单列横排），由 [BilbyRoot] 从设置注入。 */
+val LocalCompactTwoColumnGrid = compositionLocalOf { false }
+
 /** 多列网格卡片的最小可用宽度下限，避免小窗或横屏手机出现过窄卡片。 */
 private val MinVideoGridCellWidth = 164.dp
 
@@ -216,7 +219,7 @@ internal fun calculateVideoGridColumnCount(
 
 /**
  * 为所有视频网格页提供统一的列数计算：
- * - `Compact`（< 600dp）：固定 1 列横排；
+ * - `Compact`（< 600dp）：默认 1 列横排；开启 [LocalCompactTwoColumnGrid] 且宽度足够容纳双列最小卡宽时为 2 列；
  * - `Medium` 及以上：结合显示器全宽与 [LocalVideoGridColumns] 比例折算列数。
  */
 @Composable
@@ -225,7 +228,10 @@ fun rememberVideoGridColumnCount(
     configuredColumns: Int = LocalVideoGridColumns.current,
 ): Int {
     val multiColumnAllowed = rememberBilbyWindowSize().isAtLeast(BilbyWindowSize.Medium)
-    if (!multiColumnAllowed) return 1
+    if (!multiColumnAllowed) {
+        val fitsTwoColumns = availableWidth <= 0.dp || availableWidth >= MinVideoGridCellWidth * 2 + Spacing.Tight
+        return if (LocalCompactTwoColumnGrid.current && fitsTwoColumns) 2 else 1
+    }
     val displayWidth = rememberDisplayWidthDp()
     return calculateVideoGridColumnCount(
         availableWidth = availableWidth,

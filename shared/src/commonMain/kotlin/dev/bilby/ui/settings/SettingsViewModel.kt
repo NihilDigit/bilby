@@ -18,6 +18,7 @@ import dev.bilby.data.ScheduleRule
 import dev.bilby.data.StartTab
 import dev.bilby.data.ThemeMode
 import dev.bilby.data.UpBrief
+import dev.bilby.data.computeManualRuleEndEpochMillis
 import dev.bilby.data.computeNextNightEndEpochMillis
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
@@ -569,6 +570,11 @@ class SettingsViewModel(
         persist { settings.saveVideoGridColumns(clamped) }
     }
 
+    fun setCompactTwoColumnGrid(enabled: Boolean) {
+        _state.update { it.copy(appearance = it.appearance.copy(compactTwoColumnGrid = enabled)) }
+        persist { settings.saveCompactTwoColumnGrid(enabled) }
+    }
+
     fun setMotionStyle(style: MotionStyle) {
         _state.update { it.copy(appearance = it.appearance.copy(motionStyle = style)) }
         persist { settings.saveMotionStyle(style) }
@@ -612,7 +618,7 @@ class SettingsViewModel(
                 current.rules + normalized
             }
             val nextManualUntil = if (current.manualUntilEpochMillis > now && current.manualRuleId == normalized.id) {
-                computeNextNightEndEpochMillis(normalized.endMinuteOfDay, now)
+                computeManualRuleEndEpochMillis(normalized, now)
             } else {
                 current.manualUntilEpochMillis
             }
@@ -660,7 +666,7 @@ class SettingsViewModel(
             state.copy(
                 nightMode = state.nightMode.copy(
                     manualRuleId = target.id,
-                    manualUntilEpochMillis = computeNextNightEndEpochMillis(target.endMinuteOfDay, now),
+                    manualUntilEpochMillis = computeManualRuleEndEpochMillis(target, now),
                     overrideUntilEpochMillis = 0L,
                 ),
             )

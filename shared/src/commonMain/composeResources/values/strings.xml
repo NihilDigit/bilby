@@ -992,6 +992,16 @@
     <string name="night_mode_empty_all">未配置白名单内容</string>
     <string name="night_mode_rule_fav_count">%1$d 个收藏夹</string>
     <string name="night_mode_rule_season_count">%1$d 个合集</string>
+    <string name="night_mode_time_slots_title">生效时间段</string>
+    <string name="night_mode_add_time_slot">添加时间段</string>
+    <string name="night_mode_time_slot_note_label">时间段备注</string>
+    <string name="night_mode_time_slot_note_hint">例如：早自习、晚自习</string>
+    <string name="night_mode_rule_slot_count">%1$d 个时段</string>
+    <string name="night_mode_tab_collections">收藏</string>
+    <string name="night_mode_search_hint">搜索当前白名单内的视频</string>
+    <string name="night_mode_search_empty">当前白名单内没有匹配的视频</string>
+    <string name="settings_compact_two_column">视频列表双列卡片</string>
+    <string name="settings_compact_two_column_subtitle">窄屏下改为双列纵向卡片</string>
     <string name="night_mode_remove_up">移除</string>
     <string name="night_mode_picker_title">选择 UP 主</string>
     <string name="night_mode_time_dial">切换为表盘选择</string>

@@ -311,21 +311,60 @@ class CommentViewModel(
             if (gen != generation) return@launch
             when (result) {
                 is BiliResult.Ok -> {
-                    _state.update { it.copy(sending = false, sendError = null, sentCount = it.sentCount + 1) }
-                    // notes §1.7:发送成功后拿不到可靠的新评论结构,不做本地拼接,重拉受影响的列表。
-                    when {
-                        target == null -> loadFirstPage()
-
-                        // **这一楼已经摊开的话,接着请求当前这一页并按 rpid 合并,不清空重来。**
-                        // 清空重拉第一页有两个毛病,面板形态下都很显眼:楼中楼是时间序,新回复
-                        // 落在**最后**一页,第一页根本看不到它;而已经翻出来的几十条连同滚动
-                        // 位置会一起丢掉,人刚回复完就被扔回这一组的开头。
-                        //
-                        // expandReplies 从 subReplyNextPage 记的那一页接着取,并用
-                        // appendDistinctBy 合并,所以已经显示的都留在原位,新的接在后面。
-                        target.rootRpid in _state.value.expandedReplies -> expandReplies(target.rootRpid)
-
-                        else -> expandRepliesFresh(target.rootRpid)
+                    val posted = result.value
+                    _state.update { state ->
+                        val base = state.copy(sending = false, sendError = null, sentCount = state.sentCount + 1)
+                        val resolvedPosted = posted?.let { p ->
+                            val knownUploaderMid = base.topComment?.takeIf { it.isUploader }?.mid
+                                ?: base.items.firstOrNull { it.isUploader }?.mid
+                            if (knownUploaderMid != null && p.mid == knownUploaderMid) p.copy(isUploader = true) else p
+                        }
+                        if (resolvedPosted == null) {
+                            base
+                        } else if (target == null) {
+                            val nextItems = listOf(resolvedPosted) + base.items.filterNot { it.rpid == resolvedPosted.rpid }
+                            base.copy(
+                                items = nextItems,
+                                total = base.total + 1,
+                            )
+                        } else {
+                            val rootId = target.rootRpid
+                            val bumpRoot: (CommentItem) -> CommentItem = { item ->
+                                if (item.rpid == rootId) {
+                                    val nextPreview = if (rootId in base.expandedReplies) {
+                                        item.previewReplies
+                                    } else {
+                                        item.previewReplies.filterNot { it.rpid == resolvedPosted.rpid } + resolvedPosted
+                                    }
+                                    item.copy(
+                                        subReplyCount = item.subReplyCount + 1,
+                                        previewReplies = nextPreview,
+                                    )
+                                } else {
+                                    item
+                                }
+                            }
+                            val existingExpanded = base.expandedReplies[rootId]
+                            val nextExpanded = if (existingExpanded != null) {
+                                val nextSubItems = existingExpanded.items.filterNot { it.rpid == resolvedPosted.rpid } + resolvedPosted
+                                base.expandedReplies + (rootId to existingExpanded.copy(items = nextSubItems))
+                            } else {
+                                base.expandedReplies
+                            }
+                            base.copy(
+                                topComment = base.topComment?.let(bumpRoot),
+                                items = base.items.map(bumpRoot),
+                                expandedReplies = nextExpanded,
+                            )
+                        }
+                    }
+                    // 仅当服务端未回传完整 reply 对象时回落重拉；已拿到时直接本地插入，避免默认热门排序或读库延迟吞掉新评论。
+                    if (posted == null) {
+                        when {
+                            target == null -> loadFirstPage()
+                            target.rootRpid in _state.value.expandedReplies -> expandReplies(target.rootRpid)
+                            else -> expandRepliesFresh(target.rootRpid)
+                        }
                     }
                 }
 

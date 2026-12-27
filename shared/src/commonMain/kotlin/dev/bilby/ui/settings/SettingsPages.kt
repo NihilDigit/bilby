@@ -136,11 +136,13 @@ import dev.bilby.data.NightModePrefs
 import dev.bilby.data.NightWindowStatus
 import dev.bilby.data.PlayEndMode
 import dev.bilby.data.ScheduleRule
+import dev.bilby.data.ScheduleTimeSlot
 import dev.bilby.data.SettingsStore
 import dev.bilby.data.SponsorBlockPrefs
 import dev.bilby.data.WhitelistedCollectedSeason
 import dev.bilby.data.WhitelistedFavFolder
 import dev.bilby.data.WhitelistedUp
+import dev.bilby.data.computeManualRuleEndEpochMillis
 import dev.bilby.data.computeNextNightEndEpochMillis
 import dev.bilby.data.evaluateNightMode
 import dev.bilby.data.formatMinuteOfDay
@@ -651,6 +653,7 @@ fun AppearanceSettingsPage(
     onSearchLandingChange: (Boolean) -> Unit = {},
     onPredictiveBackChange: (Boolean) -> Unit = {},
     onVideoGridColumnsChange: (Int) -> Unit = {},
+    onCompactTwoColumnGridChange: (Boolean) -> Unit = {},
     onLanguageChange: (AppLanguage) -> Unit,
     onBack: (() -> Unit)?,
 ) {
@@ -711,6 +714,16 @@ fun AppearanceSettingsPage(
                     position = position,
                     selected = appearance.videoGridColumns,
                     onSelect = onVideoGridColumnsChange,
+                )
+            }
+            row { position ->
+                ToggleSettingRow(
+                    position = position,
+                    icon = Icons.Outlined.GridView,
+                    title = stringResource(Res.string.settings_compact_two_column),
+                    subtitle = stringResource(Res.string.settings_compact_two_column_subtitle),
+                    checked = appearance.compactTwoColumnGrid,
+                    onCheckedChange = onCompactTwoColumnGridChange,
                 )
             }
             if (supportsLanguageSwitch) {
@@ -1904,8 +1917,9 @@ fun NightModeSettingsPage(
                         onUpsertRule(normalized)
                     } else {
                         val nextRules = prefs.rules.map { if (it.id == normalized.id) normalized else it }
-                        val nextManualUntil = if (prefs.manualRuleId == normalized.id && prefs.manualUntilEpochMillis > System.currentTimeMillis()) {
-                            computeNextNightEndEpochMillis(normalized.endMinuteOfDay, System.currentTimeMillis())
+                        val now = System.currentTimeMillis()
+                        val nextManualUntil = if (prefs.manualRuleId == normalized.id && prefs.manualUntilEpochMillis > now) {
+                            computeManualRuleEndEpochMillis(normalized, now)
                         } else {
                             prefs.manualUntilEpochMillis
                         }
@@ -2017,8 +2031,15 @@ private fun ScheduleRuleRow(
     onEnabledChange: (Boolean) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val range = formatNightRange(rule.startMinuteOfDay, rule.endMinuteOfDay)
-    val daysSummary = formatDaysSummary(rule.daysOfWeek)
+    val slots = rule.effectiveTimeSlots
+    val primarySlot = slots.first()
+    val range = formatNightRange(primarySlot.startMinuteOfDay, primarySlot.endMinuteOfDay)
+    val daysSummary = formatDaysSummary(primarySlot.daysOfWeek)
+    val slotCountLabel = if (slots.size > 1) {
+        stringResource(Res.string.night_mode_rule_slot_count, slots.size)
+    } else {
+        null
+    }
     val upCountLabel = stringResource(Res.string.night_mode_rule_up_count, rule.allowedUps.size)
     val favCountLabel = if (rule.allowedFavFolders.isNotEmpty()) {
         stringResource(Res.string.night_mode_rule_fav_count, rule.allowedFavFolders.size)
@@ -2035,7 +2056,7 @@ private fun ScheduleRuleRow(
     val subtitleParts = buildList {
         if (activeBadge != null) add(activeBadge)
         if (rule.name.isNotBlank()) add(range)
-        add(daysSummary)
+        if (slotCountLabel != null) add(slotCountLabel) else add(daysSummary)
         if (rule.allowedUps.isNotEmpty() || (favCountLabel == null && seasonCountLabel == null)) {
             add(upCountLabel)
         }
@@ -2092,27 +2113,17 @@ private fun ScheduleRuleEditorSheet(
     onDismiss: () -> Unit,
 ) {
     var name by rememberSaveable { mutableStateOf(initialRule.name) }
-    var startMinute by rememberSaveable { mutableIntStateOf(initialRule.startMinuteOfDay) }
-    var endMinute by rememberSaveable { mutableIntStateOf(initialRule.endMinuteOfDay) }
-    var daysOfWeek by remember { mutableStateOf(initialRule.daysOfWeek) }
+    var timeSlots by remember { mutableStateOf(initialRule.effectiveTimeSlots) }
     var allowedUps by remember { mutableStateOf(initialRule.allowedUps) }
     var allowedFavFolders by remember { mutableStateOf(initialRule.allowedFavFolders) }
     var allowedCollectedSeasons by remember { mutableStateOf(initialRule.allowedCollectedSeasons) }
-    var editingTimeTarget by rememberSaveable { mutableStateOf<TimeEditTarget?>(null) }
+    var editingSlot by remember { mutableStateOf<ScheduleTimeSlot?>(null) }
+    var editingSlotIsNew by rememberSaveable { mutableStateOf(false) }
     var showUpPicker by rememberSaveable { mutableStateOf(false) }
     var showFavPicker by rememberSaveable { mutableStateOf(false) }
     var showSeasonPicker by rememberSaveable { mutableStateOf(false) }
 
     val colors = MaterialTheme.colorScheme
-    val dayShortLabels = listOf(
-        1 to stringResource(Res.string.night_mode_day_short_mon),
-        2 to stringResource(Res.string.night_mode_day_short_tue),
-        3 to stringResource(Res.string.night_mode_day_short_wed),
-        4 to stringResource(Res.string.night_mode_day_short_thu),
-        5 to stringResource(Res.string.night_mode_day_short_fri),
-        6 to stringResource(Res.string.night_mode_day_short_sat),
-        7 to stringResource(Res.string.night_mode_day_short_sun),
-    )
 
     PaneSheet(
         onDismissRequest = onDismiss,
@@ -2138,12 +2149,14 @@ private fun ScheduleRuleEditorSheet(
                 }
                 Button(
                     onClick = {
+                        val primary = timeSlots.first()
                         onSave(
                             initialRule.copy(
                                 name = name,
-                                startMinuteOfDay = startMinute,
-                                endMinuteOfDay = endMinute,
-                                daysOfWeek = daysOfWeek,
+                                startMinuteOfDay = primary.startMinuteOfDay,
+                                endMinuteOfDay = primary.endMinuteOfDay,
+                                daysOfWeek = primary.daysOfWeek,
+                                timeSlots = timeSlots,
                                 allowedUps = allowedUps,
                                 allowedFavFolders = allowedFavFolders,
                                 allowedCollectedSeasons = allowedCollectedSeasons,
@@ -2173,25 +2186,6 @@ private fun ScheduleRuleEditorSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                SettingRow(
-                    position = RowPosition(0, 2),
-                    icon = Icons.Outlined.Schedule,
-                    title = stringResource(Res.string.night_mode_start_time),
-                    value = formatMinuteOfDay(startMinute),
-                    valueAtEnd = true,
-                    onClick = { editingTimeTarget = TimeEditTarget.Start },
-                )
-                SettingRow(
-                    position = RowPosition(1, 2),
-                    icon = Icons.Outlined.AccessTime,
-                    title = stringResource(Res.string.night_mode_end_time),
-                    value = formatMinuteOfDay(endMinute),
-                    valueAtEnd = true,
-                    onClick = { editingTimeTarget = TimeEditTarget.End },
-                )
-            }
-
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.Tight)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -2199,43 +2193,85 @@ private fun ScheduleRuleEditorSheet(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = stringResource(Res.string.night_mode_rule_days),
+                        text = stringResource(Res.string.night_mode_time_slots_title),
                         style = MaterialTheme.typography.titleSmallEmphasized,
                         color = colors.onSurface,
                     )
-                    Text(
-                        text = formatDaysSummary(daysOfWeek),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
+                    TextButton(
+                        onClick = {
+                            editingSlot = ScheduleTimeSlot(
+                                id = UUID.randomUUID().toString(),
+                                label = "",
+                                startMinuteOfDay = DEFAULT_NIGHT_START_MINUTE,
+                                endMinuteOfDay = DEFAULT_NIGHT_END_MINUTE,
+                            )
+                            editingSlotIsNew = true
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(Dimens.IconInline),
+                        )
+                        Spacer(Modifier.width(Spacing.Hair))
+                        Text(stringResource(Res.string.night_mode_add_time_slot))
+                    }
                 }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.Hair),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    dayShortLabels.forEach { (isoDay, label) ->
-                        val selected = isoDay in daysOfWeek
-                        Surface(
-                            selected = selected,
+
+                Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                    timeSlots.forEachIndexed { index, slot ->
+                        val rangeText = formatNightRange(slot.startMinuteOfDay, slot.endMinuteOfDay)
+                        val daysText = formatDaysSummary(slot.daysOfWeek)
+                        val primaryText = slot.label.ifBlank { rangeText }
+                        val supportingText = if (slot.label.isNotBlank()) {
+                            "$rangeText$MetaSeparator$daysText"
+                        } else {
+                            daysText
+                        }
+                        SettingsSegmentedRow(
                             onClick = {
-                                val next = if (selected) daysOfWeek - isoDay else daysOfWeek + isoDay
-                                daysOfWeek = if (next.size == 7) emptySet() else next
+                                editingSlot = slot
+                                editingSlotIsNew = false
                             },
-                            shape = CircleShape,
-                            color = if (selected) colors.secondaryContainer else colors.surfaceContainer,
-                            contentColor = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 40.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    maxLines = 1,
-                                    softWrap = false,
+                            shape = segmentedRowShape(RowPosition(index, timeSlots.size)),
+                            containerColor = colors.surfaceContainer,
+                            leadingContent = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Schedule,
+                                    contentDescription = null,
+                                    tint = colors.onSurfaceVariant,
                                 )
-                            }
+                            },
+                            supportingContent = {
+                                Text(
+                                    text = supportingText,
+                                    style = MaterialTheme.typography.bodySmall.tabular,
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            trailingContent = if (timeSlots.size > 1) {
+                                {
+                                    TextButton(
+                                        onClick = {
+                                            timeSlots = timeSlots.filterNot { it.id == slot.id }
+                                        },
+                                    ) {
+                                        Text(stringResource(Res.string.night_mode_remove_up))
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                            modifier = Modifier.semantics { role = Role.Button },
+                        ) {
+                            Text(
+                                text = primaryText,
+                                style = MaterialTheme.typography.bodyLarge.tabular,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
@@ -2382,29 +2418,26 @@ private fun ScheduleRuleEditorSheet(
         }
     }
 
-    editingTimeTarget?.let { target ->
-        key(target) {
-            val initialMinute = when (target) {
-                TimeEditTarget.Start -> startMinute
-                TimeEditTarget.End -> endMinute
-            }
-            val dialogTitle = stringResource(
-                when (target) {
-                    TimeEditTarget.Start -> Res.string.night_mode_start_time
-                    TimeEditTarget.End -> Res.string.night_mode_end_time
-                },
-            )
-            NightTimePickerDialog(
-                title = dialogTitle,
-                initialMinuteOfDay = initialMinute,
-                onConfirm = { pickedMinute ->
-                    when (target) {
-                        TimeEditTarget.Start -> startMinute = pickedMinute
-                        TimeEditTarget.End -> endMinute = pickedMinute
+    editingSlot?.let { initialSlot ->
+        key(initialSlot.id, editingSlotIsNew) {
+            ScheduleTimeSlotEditorSheet(
+                initialSlot = initialSlot,
+                isNew = editingSlotIsNew,
+                canDelete = !editingSlotIsNew && timeSlots.size > 1,
+                onSave = { savedSlot ->
+                    val normalized = savedSlot.normalized()
+                    timeSlots = if (editingSlotIsNew) {
+                        timeSlots + normalized
+                    } else {
+                        timeSlots.map { if (it.id == normalized.id) normalized else it }
                     }
-                    editingTimeTarget = null
+                    editingSlot = null
                 },
-                onDismiss = { editingTimeTarget = null },
+                onDelete = {
+                    timeSlots = timeSlots.filterNot { it.id == initialSlot.id }
+                    editingSlot = null
+                },
+                onDismiss = { editingSlot = null },
             )
         }
     }
@@ -2455,6 +2488,187 @@ private fun ScheduleRuleEditorSheet(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
+private fun ScheduleTimeSlotEditorSheet(
+    initialSlot: ScheduleTimeSlot,
+    isNew: Boolean,
+    canDelete: Boolean,
+    onSave: (ScheduleTimeSlot) -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var label by rememberSaveable { mutableStateOf(initialSlot.label) }
+    var startMinute by rememberSaveable { mutableIntStateOf(initialSlot.startMinuteOfDay) }
+    var endMinute by rememberSaveable { mutableIntStateOf(initialSlot.endMinuteOfDay) }
+    var daysOfWeek by remember { mutableStateOf(initialSlot.daysOfWeek) }
+    var editingTimeTarget by rememberSaveable { mutableStateOf<TimeEditTarget?>(null) }
+
+    val colors = MaterialTheme.colorScheme
+    val dayShortLabels = listOf(
+        1 to stringResource(Res.string.night_mode_day_short_mon),
+        2 to stringResource(Res.string.night_mode_day_short_tue),
+        3 to stringResource(Res.string.night_mode_day_short_wed),
+        4 to stringResource(Res.string.night_mode_day_short_thu),
+        5 to stringResource(Res.string.night_mode_day_short_fri),
+        6 to stringResource(Res.string.night_mode_day_short_sat),
+        7 to stringResource(Res.string.night_mode_day_short_sun),
+    )
+
+    PaneSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(if (isNew) Res.string.night_mode_add_time_slot else Res.string.night_mode_time_slots_title),
+        skipPartiallyExpanded = true,
+        footer = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.Tight),
+            ) {
+                if (canDelete) {
+                    TextButton(
+                        onClick = onDelete,
+                        colors = ButtonDefaults.textButtonColors(contentColor = colors.error),
+                    ) {
+                        Text(stringResource(Res.string.night_mode_remove_up))
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(Res.string.action_cancel))
+                }
+                Button(
+                    onClick = {
+                        onSave(
+                            initialSlot.copy(
+                                label = label,
+                                startMinuteOfDay = startMinute,
+                                endMinuteOfDay = endMinute,
+                                daysOfWeek = daysOfWeek,
+                            ),
+                        )
+                    },
+                ) {
+                    Text(stringResource(Res.string.action_confirm))
+                }
+            }
+        },
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(Spacing.Comfortable),
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = Spacing.Comfortable, vertical = Spacing.Tight),
+        ) {
+            OutlinedTextField(
+                value = label,
+                onValueChange = { if (it.length <= 20) label = it },
+                singleLine = true,
+                label = { Text(stringResource(Res.string.night_mode_time_slot_note_label)) },
+                placeholder = { Text(stringResource(Res.string.night_mode_time_slot_note_hint)) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                SettingRow(
+                    position = RowPosition(0, 2),
+                    icon = Icons.Outlined.Schedule,
+                    title = stringResource(Res.string.night_mode_start_time),
+                    value = formatMinuteOfDay(startMinute),
+                    valueAtEnd = true,
+                    onClick = { editingTimeTarget = TimeEditTarget.Start },
+                )
+                SettingRow(
+                    position = RowPosition(1, 2),
+                    icon = Icons.Outlined.AccessTime,
+                    title = stringResource(Res.string.night_mode_end_time),
+                    value = formatMinuteOfDay(endMinute),
+                    valueAtEnd = true,
+                    onClick = { editingTimeTarget = TimeEditTarget.End },
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.Tight)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = stringResource(Res.string.night_mode_rule_days),
+                        style = MaterialTheme.typography.titleSmallEmphasized,
+                        color = colors.onSurface,
+                    )
+                    Text(
+                        text = formatDaysSummary(daysOfWeek),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.Hair),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    dayShortLabels.forEach { (isoDay, dayLabel) ->
+                        val selected = isoDay in daysOfWeek
+                        Surface(
+                            selected = selected,
+                            onClick = {
+                                val next = if (selected) daysOfWeek - isoDay else daysOfWeek + isoDay
+                                daysOfWeek = if (next.size == 7) emptySet() else next
+                            },
+                            shape = CircleShape,
+                            color = if (selected) colors.secondaryContainer else colors.surfaceContainer,
+                            contentColor = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 40.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = dayLabel,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    editingTimeTarget?.let { target ->
+        key(target) {
+            val initialMinute = when (target) {
+                TimeEditTarget.Start -> startMinute
+                TimeEditTarget.End -> endMinute
+            }
+            val dialogTitle = stringResource(
+                when (target) {
+                    TimeEditTarget.Start -> Res.string.night_mode_start_time
+                    TimeEditTarget.End -> Res.string.night_mode_end_time
+                },
+            )
+            NightTimePickerDialog(
+                title = dialogTitle,
+                initialMinuteOfDay = initialMinute,
+                onConfirm = { pickedMinute ->
+                    when (target) {
+                        TimeEditTarget.Start -> startMinute = pickedMinute
+                        TimeEditTarget.End -> endMinute = pickedMinute
+                    }
+                    editingTimeTarget = null
+                },
+                onDismiss = { editingTimeTarget = null },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
 fun ScheduleRulePickerSheet(
     rules: List<ScheduleRule>,
     onSelect: (ScheduleRule) -> Unit,
@@ -2471,7 +2685,14 @@ fun ScheduleRulePickerSheet(
             modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
         ) {
             itemsIndexed(rules, key = { _, rule -> rule.id }) { index, rule ->
-                val range = formatNightRange(rule.startMinuteOfDay, rule.endMinuteOfDay)
+                val slots = rule.effectiveTimeSlots
+                val primarySlot = slots.first()
+                val range = formatNightRange(primarySlot.startMinuteOfDay, primarySlot.endMinuteOfDay)
+                val rangeSummary = if (slots.size > 1) {
+                    stringResource(Res.string.night_mode_rule_slot_count, slots.size)
+                } else {
+                    range
+                }
                 val upCount = stringResource(Res.string.night_mode_rule_up_count, rule.allowedUps.size)
                 val favCount = if (rule.allowedFavFolders.isNotEmpty()) {
                     stringResource(Res.string.night_mode_rule_fav_count, rule.allowedFavFolders.size)
@@ -2485,7 +2706,7 @@ fun ScheduleRulePickerSheet(
                 }
                 val title = rule.name.ifBlank { range }
                 val subtitle = buildList {
-                    if (rule.name.isNotBlank()) add(range)
+                    if (rule.name.isNotBlank() || slots.size > 1) add(rangeSummary)
                     if (rule.allowedUps.isNotEmpty() || (favCount == null && seasonCount == null)) {
                         add(upCount)
                     }

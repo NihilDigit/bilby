@@ -248,15 +248,24 @@ fun ToViewScreen(
     onUpClick: (Long) -> Unit = {},
     onRefresh: () -> Unit = {},
     searchQuery: String = "",
+    /** 定时白名单生效时仅展示允许范围内的稍后再看条目（白名单投影）。 */
+    allowedMids: Set<Long>? = null,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(),
 ) {
     val trimmedQuery = searchQuery.trim()
-    val visibleItems = remember(state.items, trimmedQuery) {
-        if (trimmedQuery.isEmpty()) {
-            state.items
+    val scopedItems = remember(state.items, allowedMids) {
+        if (allowedMids != null) {
+            state.items.filter { it.upMid in allowedMids }
         } else {
-            state.items.filter { matchesLibraryQuery(trimmedQuery, it.title, it.upName, it.bvid) }
+            state.items
+        }
+    }
+    val visibleItems = remember(scopedItems, trimmedQuery) {
+        if (trimmedQuery.isEmpty()) {
+            scopedItems
+        } else {
+            scopedItems.filter { matchesLibraryQuery(trimmedQuery, it.title, it.upName, it.bvid) }
         }
     }
     val layoutDirection = LocalLayoutDirection.current
@@ -303,7 +312,7 @@ fun ToViewScreen(
                     header = {
                         // 容量与控制卡跟着列表一起滚走,不钉在顶上:钉住会占掉小半屏,而这一页要看的是列表。
                         ToViewSummaryCard(
-                            count = state.count,
+                            count = if (allowedMids != null) scopedItems.size else state.count,
                             capacity = state.capacity,
                             asc = state.asc,
                             onAscChanged = onAscChanged,

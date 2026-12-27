@@ -497,8 +497,30 @@ class CommentThreadViewModel(
         viewModelScope.launch {
             when (val result = repository.postComment(oid, text, target, type)) {
                 is BiliResult.Ok -> {
-                    _state.update { it.copy(sending = false, sentCount = it.sentCount + 1) }
-                    fetchPage(maxOf(lastPage, 1))
+                    val posted = result.value
+                    _state.update { state ->
+                        val resolvedPosted = posted?.let { p ->
+                            val knownUploaderMid = state.root?.takeIf { it.isUploader }?.mid
+                                ?: state.replies.firstOrNull { it.isUploader }?.mid
+                            if (knownUploaderMid != null && p.mid == knownUploaderMid) p.copy(isUploader = true) else p
+                        }
+                        if (resolvedPosted != null) {
+                            val alreadyPresent = state.replies.any { it.rpid == resolvedPosted.rpid }
+                            state.copy(
+                                sending = false,
+                                sentCount = state.sentCount + 1,
+                                root = if (alreadyPresent) {
+                                    state.root
+                                } else {
+                                    state.root?.let { it.copy(subReplyCount = it.subReplyCount + 1) }
+                                },
+                                replies = state.replies.filterNot { it.rpid == resolvedPosted.rpid } + resolvedPosted,
+                            )
+                        } else {
+                            state.copy(sending = false, sentCount = state.sentCount + 1)
+                        }
+                    }
+                    if (posted == null) fetchPage(maxOf(lastPage, 1))
                 }
 
                 is BiliResult.ApiError -> {

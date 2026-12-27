@@ -30,6 +30,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -39,7 +40,10 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -90,8 +94,50 @@ fun BilbyTopBar(
     onRefresh: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
-    LocalWindowCaption.current?.Host()
+    val caption = LocalWindowCaption.current
+    caption?.Host()
     val captionSlot = rememberCaptionSlot()
+    val splitCenterDrag = caption != null && captionSlot.atTop && center != null
+    val splitDrag = remember(caption) {
+        object {
+            val leftKey = Any()
+            val rightKey = Any()
+            var titleBounds: Rect = Rect.Zero
+            var centerBounds: Rect = Rect.Zero
+            var active: Boolean = false
+
+            fun sync() {
+                if (caption == null) return
+                if (!active || titleBounds.isEmpty || centerBounds.isEmpty) {
+                    caption.setDragArea(leftKey, null)
+                    caption.setDragArea(rightKey, null)
+                    return
+                }
+                val leftEnd = minOf(titleBounds.right, centerBounds.left)
+                val leftRect = if (leftEnd > titleBounds.left) {
+                    Rect(titleBounds.left, titleBounds.top, leftEnd, titleBounds.bottom)
+                } else {
+                    null
+                }
+                val rightStart = maxOf(titleBounds.left, centerBounds.right)
+                val rightRect = if (titleBounds.right > rightStart) {
+                    Rect(rightStart, titleBounds.top, titleBounds.right, titleBounds.bottom)
+                } else {
+                    null
+                }
+                caption.setDragArea(leftKey, leftRect)
+                caption.setDragArea(rightKey, rightRect)
+            }
+        }
+    }
+    DisposableEffect(caption, splitDrag, splitCenterDrag) {
+        splitDrag.active = splitCenterDrag
+        splitDrag.sync()
+        onDispose {
+            splitDrag.active = false
+            splitDrag.sync()
+        }
+    }
     Box(modifier = modifier.then(captionSlot.modifier)) {
         SmallTopBar(
             title = title,
@@ -101,6 +147,14 @@ fun BilbyTopBar(
             onRefresh = onRefresh,
             scrollBehavior = scrollBehavior,
             dragTitleArea = captionSlot.atTop && center == null,
+            onTitleBoundsChanged = if (splitCenterDrag) {
+                { bounds ->
+                    splitDrag.titleBounds = bounds
+                    splitDrag.sync()
+                }
+            } else {
+                null
+            },
             actions = {
                 actions()
                 captionSlot.buttons?.invoke()
@@ -110,7 +164,16 @@ fun BilbyTopBar(
             Box(
                 modifier = Modifier.matchParentSize().windowInsetsPadding(TopAppBarDefaults.windowInsets),
                 contentAlignment = Alignment.Center,
-            ) { center() }
+            ) {
+                Box(
+                    modifier = Modifier.onGloballyPositioned { coordinates ->
+                        splitDrag.centerBounds = if (coordinates.isAttached) coordinates.boundsInWindow() else Rect.Zero
+                        splitDrag.sync()
+                    },
+                ) {
+                    center()
+                }
+            }
         }
     }
 }
@@ -234,6 +297,7 @@ private fun SmallTopBar(
     subtitle: String? = null,
     refreshing: Boolean = false,
     onRefresh: (() -> Unit)? = null,
+    onTitleBoundsChanged: ((Rect) -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit,
 ) {
     LaunchedEffect(title) {
@@ -249,7 +313,18 @@ private fun SmallTopBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = SmallTopBarDragHeight)
-                    .windowDragArea(dragTitleArea),
+                    .windowDragArea(dragTitleArea)
+                    .then(
+                        if (onTitleBoundsChanged != null) {
+                            Modifier.onGloballyPositioned { coordinates ->
+                                onTitleBoundsChanged(
+                                    if (coordinates.isAttached) coordinates.boundsInWindow() else Rect.Zero,
+                                )
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
             ) {
                 if (subtitle == null) {
                     Text(

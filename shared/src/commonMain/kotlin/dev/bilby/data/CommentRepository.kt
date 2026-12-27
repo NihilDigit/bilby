@@ -244,7 +244,7 @@ class CommentRepository(
         message: String,
         replyTo: CommentItem? = null,
         type: Int = VIDEO_COMMENT_TYPE,
-    ): BiliResult<Unit> {
+    ): BiliResult<CommentItem?> {
         val form = buildMap {
             put("type", type.toString())
             put("oid", oid.toString())
@@ -254,7 +254,22 @@ class CommentRepository(
             }
             put("message", replyTo.prefixReplyTarget(message))
         }
-        return client.postForm<ReplyAddResponseDto>(ADD_URL, form).map {}
+        return client.postForm<ReplyAddResponseDto>(ADD_URL, form).map { dto ->
+            dto.reply?.takeIf {
+                it.rpid != 0L &&
+                    it.member.uname.isNotBlank() &&
+                    (it.content.message.isNotBlank() || !it.content.pictures.isNullOrEmpty())
+            }?.toCommentItem(
+                uploaderMid = 0L,
+                rootOverride = replyTo?.rootRpid,
+            )?.let { item ->
+                if (item.ctimeEpochSeconds <= 0L) {
+                    item.copy(ctimeEpochSeconds = System.currentTimeMillis() / 1000L)
+                } else {
+                    item
+                }
+            }
+        }
     }
 
     /**

@@ -285,6 +285,7 @@ class SettingsStore(private val store: DataStore<Preferences>) {
             predictiveBack = p[KEY_PREDICTIVE_BACK] ?: true,
             videoGridColumns = (p[KEY_VIDEO_GRID_COLUMNS] ?: AppearancePrefs.DEFAULT_VIDEO_GRID_COLUMNS)
                 .coerceIn(AppearancePrefs.MIN_VIDEO_GRID_COLUMNS, AppearancePrefs.MAX_VIDEO_GRID_COLUMNS),
+            compactTwoColumnGrid = p[KEY_COMPACT_TWO_COLUMN_GRID] ?: false,
             motionStyle = MotionStyle.fromPrefs(p[KEY_MOTION_STYLE]),
         )
     }
@@ -355,6 +356,10 @@ class SettingsStore(private val store: DataStore<Preferences>) {
     suspend fun saveVideoGridColumns(columns: Int) {
         val clamped = columns.coerceIn(AppearancePrefs.MIN_VIDEO_GRID_COLUMNS, AppearancePrefs.MAX_VIDEO_GRID_COLUMNS)
         store.edit { p -> p[KEY_VIDEO_GRID_COLUMNS] = clamped }
+    }
+
+    suspend fun saveCompactTwoColumnGrid(enabled: Boolean) {
+        store.edit { p -> p[KEY_COMPACT_TWO_COLUMN_GRID] = enabled }
     }
 
     suspend fun saveMotionStyle(style: MotionStyle) {
@@ -745,7 +750,7 @@ class SettingsStore(private val store: DataStore<Preferences>) {
             p[KEY_SCHEDULE_MODE_RULES] = encodeScheduleRules(nextRules)
             val manualUntil = p[KEY_NIGHT_MANUAL_UNTIL] ?: 0L
             if (manualUntil > nowEpochMillis && current.manualRuleId == normalized.id) {
-                p[KEY_NIGHT_MANUAL_UNTIL] = computeNextNightEndEpochMillis(normalized.endMinuteOfDay, nowEpochMillis)
+                p[KEY_NIGHT_MANUAL_UNTIL] = computeManualRuleEndEpochMillis(normalized, nowEpochMillis)
             }
         }
     }
@@ -789,7 +794,7 @@ class SettingsStore(private val store: DataStore<Preferences>) {
             val current = readNightModePrefs(p)
             val targetRule = current.ruleById(ruleId) ?: current.rules.firstOrNull() ?: return@edit
             p[KEY_SCHEDULE_MODE_MANUAL_RULE_ID] = targetRule.id
-            p[KEY_NIGHT_MANUAL_UNTIL] = computeNextNightEndEpochMillis(targetRule.endMinuteOfDay, nowEpochMillis)
+            p[KEY_NIGHT_MANUAL_UNTIL] = computeManualRuleEndEpochMillis(targetRule, nowEpochMillis)
             p[KEY_NIGHT_OVERRIDE_UNTIL] = 0L
         }
     }
@@ -824,6 +829,7 @@ class SettingsStore(private val store: DataStore<Preferences>) {
         private val KEY_SEARCH_LANDING = booleanPreferencesKey("search_landing")
         private val KEY_PREDICTIVE_BACK = booleanPreferencesKey("predictive_back")
         private val KEY_VIDEO_GRID_COLUMNS = intPreferencesKey("video_grid_columns")
+        private val KEY_COMPACT_TWO_COLUMN_GRID = booleanPreferencesKey("compact_two_column_grid")
         private val KEY_MOTION_STYLE = stringPreferencesKey("theme_motion_style")
         private val KEY_SESSDATA = stringPreferencesKey("sessdata")
         private val KEY_BILI_JCT = stringPreferencesKey("bili_jct")
@@ -1274,6 +1280,8 @@ data class AppearancePrefs(
     val searchLanding: Boolean = true,
     val predictiveBack: Boolean = true,
     val videoGridColumns: Int = DEFAULT_VIDEO_GRID_COLUMNS,
+    /** 窄屏下视频列表是否使用双列卡片（默认 false，保持左图右文单列）。 */
+    val compactTwoColumnGrid: Boolean = false,
     val motionStyle: MotionStyle = MotionStyle.defaultFor(),
 ) {
     companion object {
@@ -1420,6 +1428,15 @@ private data class WhitelistedCollectedSeasonDto(
 )
 
 @Serializable
+private data class ScheduleTimeSlotDto(
+    val id: String,
+    val label: String = "",
+    val startMinuteOfDay: Int = DEFAULT_NIGHT_START_MINUTE,
+    val endMinuteOfDay: Int = DEFAULT_NIGHT_END_MINUTE,
+    val daysOfWeek: List<Int> = emptyList(),
+)
+
+@Serializable
 private data class ScheduleRuleDto(
     val id: String,
     val name: String = "",
@@ -1427,6 +1444,7 @@ private data class ScheduleRuleDto(
     val startMinuteOfDay: Int = DEFAULT_NIGHT_START_MINUTE,
     val endMinuteOfDay: Int = DEFAULT_NIGHT_END_MINUTE,
     val daysOfWeek: List<Int> = emptyList(),
+    val timeSlots: List<ScheduleTimeSlotDto> = emptyList(),
     val allowedUps: List<WhitelistedUpDto> = emptyList(),
     val allowedFavFolders: List<WhitelistedFavFolderDto> = emptyList(),
     val allowedCollectedSeasons: List<WhitelistedCollectedSeasonDto> = emptyList(),
@@ -1473,6 +1491,15 @@ private fun encodeScheduleRules(rules: List<ScheduleRule>): String =
                 startMinuteOfDay = normalized.startMinuteOfDay,
                 endMinuteOfDay = normalized.endMinuteOfDay,
                 daysOfWeek = normalized.daysOfWeek.sorted(),
+                timeSlots = normalized.timeSlots.map { slot ->
+                    ScheduleTimeSlotDto(
+                        id = slot.id,
+                        label = slot.label,
+                        startMinuteOfDay = slot.startMinuteOfDay,
+                        endMinuteOfDay = slot.endMinuteOfDay,
+                        daysOfWeek = slot.daysOfWeek.sorted(),
+                    )
+                },
                 allowedUps = normalized.allowedUps.map {
                     WhitelistedUpDto(mid = it.mid, name = it.name, faceUrl = it.faceUrl.toHttpsUrl())
                 },
@@ -1512,6 +1539,15 @@ private fun decodeScheduleRules(raw: String?): List<ScheduleRule> {
                     startMinuteOfDay = dto.startMinuteOfDay,
                     endMinuteOfDay = dto.endMinuteOfDay,
                     daysOfWeek = dto.daysOfWeek.toSet(),
+                    timeSlots = dto.timeSlots.distinctBy { it.id }.map { slot ->
+                        ScheduleTimeSlot(
+                            id = slot.id,
+                            label = slot.label,
+                            startMinuteOfDay = slot.startMinuteOfDay,
+                            endMinuteOfDay = slot.endMinuteOfDay,
+                            daysOfWeek = slot.daysOfWeek.toSet(),
+                        )
+                    },
                     allowedUps = dto.allowedUps
                         .distinctBy { it.mid }
                         .map { WhitelistedUp(mid = it.mid, name = it.name, faceUrl = it.faceUrl.toHttpsUrl()) },

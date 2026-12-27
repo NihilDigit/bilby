@@ -575,6 +575,122 @@ class NightModeTest {
         assertEquals("07:05", formatEpochTime(epoch(2026, 11, 17, 7, 5), utc))
     }
 
+    @Test
+    fun `multi-slot rule activates independently per slot with weekday anchoring and shared whitelist`() {
+        val up = WhitelistedUp(101L, "FocusUp")
+        val fav = WhitelistedFavFolder(201L, "StudyFav")
+        val season = WhitelistedCollectedSeason(id = 301L, upMid = 101L, upName = "FocusUp", title = "LectureSeries", isSeason = true)
+        val rule = ScheduleRule(
+            id = "study",
+            name = "学习",
+            enabled = true,
+            timeSlots = listOf(
+                ScheduleTimeSlot(
+                    id = "s1",
+                    label = "工作日午间",
+                    startMinuteOfDay = 12 * 60,
+                    endMinuteOfDay = 14 * 60,
+                    daysOfWeek = setOf(1, 2, 3, 4, 5),
+                ),
+                ScheduleTimeSlot(
+                    id = "s2",
+                    label = "周末深夜",
+                    startMinuteOfDay = 23 * 60,
+                    endMinuteOfDay = 2 * 60,
+                    daysOfWeek = setOf(6, 7),
+                ),
+            ),
+            allowedUps = listOf(up),
+            allowedFavFolders = listOf(fav),
+            allowedCollectedSeasons = listOf(season),
+        ).normalized()
+        val prefs = NightModePrefs(enabled = true, rules = listOf(rule))
+
+        // Monday 2026-11-16 12:30 -> Slot 1 active
+        val monNoon = evaluateNightMode(prefs, epoch(2026, 11, 16, 12, 30), utc) as NightWindowStatus.Active
+        assertEquals(ActiveNightWindow(epoch(2026, 11, 16, 12, 0), epoch(2026, 11, 16, 14, 0)), monNoon.window)
+        assertEquals(listOf(up), monNoon.allowedUps)
+        assertEquals(listOf(fav), monNoon.allowedFavFolders)
+        assertEquals(listOf(season), monNoon.allowedCollectedSeasons)
+
+        // Monday 14:00 (half-open end) -> Inactive
+        assertEquals(NightWindowStatus.Inactive, evaluateNightMode(prefs, epoch(2026, 11, 16, 14, 0), utc))
+
+        // Saturday 2026-11-21 12:30 -> Slot 1 weekday excluded
+        assertEquals(NightWindowStatus.Inactive, evaluateNightMode(prefs, epoch(2026, 11, 21, 12, 30), utc))
+
+        // Sunday 2026-11-22 01:00 -> anchored to Saturday 23:00 (day 6), active until Sunday 02:00
+        val sunEarly = evaluateNightMode(prefs, epoch(2026, 11, 22, 1, 0), utc) as NightWindowStatus.Active
+        assertEquals(ActiveNightWindow(epoch(2026, 11, 21, 23, 0), epoch(2026, 11, 22, 2, 0)), sunEarly.window)
+    }
+
+    @Test
+    fun `overlapping slots within one rule merge covering window and computeManualRuleEndEpochMillis picks covering or nearest end`() {
+        val rule = ScheduleRule(
+            id = "multi",
+            name = "早晚自习",
+            enabled = true,
+            timeSlots = listOf(
+                ScheduleTimeSlot(id = "morning", label = "早自习", startMinuteOfDay = 7 * 60, endMinuteOfDay = 9 * 60),
+                ScheduleTimeSlot(id = "evening", label = "晚自习", startMinuteOfDay = 19 * 60, endMinuteOfDay = 22 * 60),
+                ScheduleTimeSlot(id = "late", label = "加时", startMinuteOfDay = 21 * 60, endMinuteOfDay = 23 * 60),
+            ),
+            allowedUps = listOf(WhitelistedUp(1L, "A")),
+        ).normalized()
+
+        // 18:50 (before evening slot) -> nearest upcoming end is 22:00 today, NOT tomorrow 09:00
+        assertEquals(
+            epoch(2026, 11, 16, 22, 0),
+            computeManualRuleEndEpochMillis(rule, epoch(2026, 11, 16, 18, 50), utc),
+        )
+        // 21:30 (inside both evening 19-22 and late 21-23) -> merged covering window ends at 23:00
+        val covering = findCoveringRuleWindow(rule, epoch(2026, 11, 16, 21, 30), utc)
+        assertEquals(ActiveNightWindow(epoch(2026, 11, 16, 19, 0), epoch(2026, 11, 16, 23, 0)), covering)
+        assertEquals(
+            epoch(2026, 11, 16, 23, 0),
+            computeManualRuleEndEpochMillis(rule, epoch(2026, 11, 16, 21, 30), utc),
+        )
+
+        // relaxesActiveRestriction: editing inactive morning slot during evening is allowed; removing evening relaxes restriction
+        val currentPrefs = NightModePrefs(enabled = true, rules = listOf(rule))
+        val editInactive = currentPrefs.copy(
+            rules = listOf(rule.copy(timeSlots = rule.timeSlots.filterNot { it.id == "morning" }).normalized()),
+        )
+        val removeActive = currentPrefs.copy(
+            rules = listOf(rule.copy(timeSlots = listOf(rule.timeSlots.first())).normalized()),
+        )
+        val eveningNow = epoch(2026, 11, 16, 20, 0)
+        assertFalse(relaxesActiveRestriction(currentPrefs, editInactive, eveningNow, utc))
+        assertTrue(relaxesActiveRestriction(currentPrefs, removeActive, eveningNow, utc))
+    }
+
+    @Test
+    fun `SettingsStore persists multi-slot rules with labels and computes manual end across slots`() = runTest {
+        val store = SettingsStore(inMemoryPreferencesStore())
+        val multiRule = ScheduleRule(
+            id = "study",
+            name = "学习",
+            enabled = true,
+            timeSlots = listOf(
+                ScheduleTimeSlot(id = "s1", label = "早间", startMinuteOfDay = 7 * 60, endMinuteOfDay = 9 * 60, daysOfWeek = setOf(1, 2, 3, 4, 5)),
+                ScheduleTimeSlot(id = "s2", label = "晚间", startMinuteOfDay = 19 * 60, endMinuteOfDay = 22 * 60),
+            ),
+            allowedUps = listOf(WhitelistedUp(10L, "Teacher")),
+        )
+        store.upsertScheduleRule(multiRule, nowEpochMillis = epoch(2026, 11, 16, 18, 0))
+        val saved = store.nightModePrefs.first().ruleById("study")!!
+        assertEquals(2, saved.effectiveTimeSlots.size)
+        assertEquals("早间", saved.effectiveTimeSlots[0].label)
+        assertEquals("晚间", saved.effectiveTimeSlots[1].label)
+        assertEquals(setOf(1, 2, 3, 4, 5), saved.effectiveTimeSlots[0].daysOfWeek)
+
+        val now = epoch(2026, 11, 16, 19, 30)
+        store.engageNightModeManually("study", nowEpochMillis = now)
+        val engaged = store.nightModePrefs.first()
+        assertEquals("study", engaged.manualRuleId)
+        assertEquals(computeManualRuleEndEpochMillis(saved, now), engaged.manualUntilEpochMillis)
+    }
+
     private fun inMemoryPreferencesStore(initial: Preferences = emptyPreferences()): DataStore<Preferences> =
         object : DataStore<Preferences> {
             private val mutex = Mutex()

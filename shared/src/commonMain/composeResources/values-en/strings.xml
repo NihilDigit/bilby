@@ -930,6 +930,16 @@
     <string name="night_mode_empty_all">No whitelisted content configured</string>
     <string name="night_mode_rule_fav_count">%1$d folders</string>
     <string name="night_mode_rule_season_count">%1$d collections</string>
+    <string name="night_mode_time_slots_title">Active time slots</string>
+    <string name="night_mode_add_time_slot">Add time slot</string>
+    <string name="night_mode_time_slot_note_label">Time slot note</string>
+    <string name="night_mode_time_slot_note_hint">e.g. Morning study, Evening</string>
+    <string name="night_mode_rule_slot_count">%1$d slots</string>
+    <string name="night_mode_tab_collections">Folders &amp; Collections</string>
+    <string name="night_mode_search_hint">Search videos in current whitelist</string>
+    <string name="night_mode_search_empty">No matching videos in current whitelist</string>
+    <string name="settings_compact_two_column">Two-column video cards</string>
+    <string name="settings_compact_two_column_subtitle">Show video lists in two columns on compact screens</string>
     <string name="night_mode_remove_up">Remove</string>
     <string name="night_mode_picker_title">Select creators</string>
     <string name="night_mode_time_dial">Switch to clock dial</string>

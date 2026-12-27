@@ -402,6 +402,7 @@ fun BilbyRoot(
                 LocalSystemActions provides systemActions,
                 LocalEmoteRepository provides container.emoteRepository,
                 LocalVideoGridColumns provides appearance.videoGridColumns,
+                LocalCompactTwoColumnGrid provides appearance.compactTwoColumnGrid,
             ) {
                 BilbyApp(
                     container = container,
@@ -653,7 +654,7 @@ private fun BilbyApp(
         favIds: Set<Long>,
         seasonIds: Set<Long>,
     ): Boolean = when (key) {
-        Home, Offline, History, Settings -> true
+        Home, Offline, History, ToViewList, Settings -> true
         is SettingsPage -> true
         is Space -> key.mid in mids
         is FavFolderContents -> key.mediaId in favIds
@@ -756,7 +757,7 @@ private fun BilbyApp(
                 val favIds = currentAllowedFavFolderIds
                 val seasonIds = currentAllowedSeasonIds
                 when (key) {
-                    Home, Offline, History, Settings -> pushConfirmed(key)
+                    Home, Offline, History, ToViewList, Settings -> pushConfirmed(key)
                     is SettingsPage -> pushConfirmed(key)
                     is LiveRoom -> showNightBlocked(blockedUnavailableText)
                     is Space -> if (key.mid in mids) pushConfirmed(key) else showNightBlocked(blockedUpText)
@@ -1111,11 +1112,9 @@ private fun BilbyApp(
                 val targetVideo = backStack.lastOrNull { it is Video } as? Video
                 if (targetVideo != null) {
                     sendPlaybackCommand(PlaybackCommand.EnqueueItem(targetVideo.frame, item, playNext))
-                } else {
-                    container.customQueueDraft.enqueue(item, playNext)
-                }
-                snackbarScope.launch {
-                    snackbarHostState.showSnackbar(if (playNext) addedNextText else addedText)
+                    snackbarScope.launch {
+                        snackbarHostState.showSnackbar(if (playNext) addedNextText else addedText)
+                    }
                 }
             }
             if (!currentNightEngaged) {
@@ -1165,40 +1164,6 @@ private fun BilbyApp(
                             container.settings.removeBlockedSearchUp(mid)
                         }
                     }
-                }
-            }
-        }
-    }
-    val playDraftQueue: (String?) -> Unit = { chosenBvid ->
-        val taken = container.customQueueDraft.consumeAll()
-        if (taken.isNotEmpty()) {
-            fun toEntries(items: List<QueueItem>): List<CustomQueueEntry> = items.map {
-                CustomQueueEntry(
-                    bvid = it.bvid,
-                    title = it.title,
-                    upName = it.upName,
-                    coverUrl = it.coverUrl,
-                    durationSeconds = it.durationSeconds,
-                )
-            }
-            if (!currentNightEngaged) {
-                val entries = toEntries(taken)
-                val firstBvid = chosenBvid?.takeIf { b -> entries.any { it.bvid == b } } ?: entries.first().bvid
-                push(Video(bvid = firstBvid, context = QueueContext.Custom(entries)))
-            } else {
-                snackbarScope.launch {
-                    val allowed = taken.filter { item ->
-                        isLocallyCachedOffline(item.bvid) ||
-                            resolveAuthorsFor(item.bvid)?.any { it in currentAllowedMids } == true
-                    }
-                    val finalItems = if (!currentNightEngaged) taken else allowed
-                    if (finalItems.isEmpty()) {
-                        showNightBlocked(blockedUpText)
-                        return@launch
-                    }
-                    val entries = toEntries(finalItems)
-                    val firstBvid = chosenBvid?.takeIf { b -> entries.any { it.bvid == b } } ?: entries.first().bvid
-                    push(Video(bvid = firstBvid, context = QueueContext.Custom(entries)))
                 }
             }
         }
@@ -1305,7 +1270,7 @@ private fun BilbyApp(
         }
     }
 
-    CompositionLocalProvider(LocalQueueActions provides queueMenuActions) {
+    CompositionLocalProvider(LocalQueueActions provides queueMenuActions.takeIf { hasVideoPage }) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1352,7 +1317,7 @@ private fun BilbyApp(
                 val isHomeSlash =
                     bare && !editableFocus.isEditableFocused && backStack.lastOrNull() is Home && event.key == Key.Slash
                 if (isCtrlF || isHomeSlash) {
-                    if (isCtrlF && pageSearch.trigger()) {
+                    if (pageSearch.trigger()) {
                         return@onPreviewKeyEvent true
                     }
                     if (currentNightEngaged) {
@@ -1515,46 +1480,48 @@ private fun BilbyApp(
                 CutoutSafe {
                     if (nightEngaged) {
                         val activeNightStatus = nightStatus as? NightWindowStatus.Active
-                        DesktopIslandFrame {
-                            NightModeHomeRoute(
-                                container = container,
-                                activeStatus = activeNightStatus,
-                                hasVideoPage = hasVideoPage,
-                                onPlayDraftQueue = playDraftQueue,
-                                onVideoClick = { bvid, upMid ->
-                                    if (upMid > 0L) resolvedAuthors.putIfAbsent(bvid, setOf(upMid))
-                                    push(Video(bvid))
-                                },
-                                onOpenSpace = { push(Space(it)) },
-                                onOpenFavFolder = { folder ->
-                                    push(FavFolderContents(folder.id, folder.title))
-                                },
-                                onOpenCollectedSeason = { season ->
-                                    if (season.isSeason) {
-                                        push(CollectionContents(season.upMid, season.id, isSeason = true, name = season.title))
-                                    } else {
-                                        push(FavFolderContents(season.id, season.title, editable = false))
-                                    }
-                                },
-                                onOpenHistory = { push(History) },
-                                onOpenOffline = { push(Offline) },
-                                onOpenSettings = openSettings,
-                                onTempExit = {
-                                    nightEngaged = false
-                                    container.persistScope.launch {
-                                        container.settings.exitNightModeTemporarily()
-                                    }
-                                },
-                            )
-                        }
+                        NightModeHomeRoute(
+                            container = container,
+                            activeStatus = activeNightStatus,
+                            onVideoClick = { bvid, upMid ->
+                                if (upMid > 0L) resolvedAuthors.putIfAbsent(bvid, setOf(upMid))
+                                push(Video(bvid))
+                            },
+                            onListen = { bvid, upMid ->
+                                if (upMid > 0L) resolvedAuthors.putIfAbsent(bvid, setOf(upMid))
+                                push(Video(bvid, listening = true))
+                            },
+                            onSearchHitClick = { hit ->
+                                if (hit.upMid > 0L) resolvedAuthors.putIfAbsent(hit.bvid, setOf(hit.upMid))
+                                push(Video(hit.bvid, context = hit.queueContext))
+                            },
+                            onOpenSpace = { push(Space(it)) },
+                            onOpenFavFolder = { folder ->
+                                push(FavFolderContents(folder.id, folder.title))
+                            },
+                            onOpenCollectedSeason = { season ->
+                                if (season.isSeason) {
+                                    push(CollectionContents(season.upMid, season.id, isSeason = true, name = season.title))
+                                } else {
+                                    push(FavFolderContents(season.id, season.title, editable = false))
+                                }
+                            },
+                            onOpenHistory = { push(History) },
+                            onOpenOffline = { push(Offline) },
+                            onOpenSettings = openSettings,
+                            onTempExit = {
+                                nightEngaged = false
+                                container.persistScope.launch {
+                                    container.settings.exitNightModeTemporarily()
+                                }
+                            },
+                        )
                     } else {
                         RootTabs(
                             container = container,
                             navigationPrefs = navigationPrefs,
-                            hasVideoPage = hasVideoPage,
                             tabRequest = rootTabRequest,
                             focusSearchNonce = focusSearchNonce,
-                            onPlayDraftQueue = playDraftQueue,
                             onVideoClick = { push(Video(it)) },
                             onVideoInContext = { bvid, context -> push(Video(bvid, context = context)) },
                             onUserClick = { push(Space(it)) },
@@ -1906,10 +1873,12 @@ private fun BilbyApp(
                 }
             }
             entry<ToViewList> {
+                val toViewAllowedMids = if (nightEngaged) allowedMids else null
                 DesktopIslandFrame {
                     CutoutSafe {
                         ToViewListRoute(
                             container = container,
+                            allowedMids = toViewAllowedMids,
                             onVideoClick = { push(Video(it)) },
                             onListen = { push(Video(it, listening = true)) },
                             onUpClick = { push(Space(it)) },
@@ -2268,10 +2237,8 @@ private fun initialRootTab(prefs: NavigationPrefs): RootTab {
 private fun RootTabs(
     container: AppContainer,
     navigationPrefs: NavigationPrefs,
-    hasVideoPage: Boolean,
     tabRequest: Pair<RootTab, Int>? = null,
     focusSearchNonce: Int = 0,
-    onPlayDraftQueue: (String?) -> Unit,
     onVideoClick: (String) -> Unit,
     /**
      * 「我的」页稍后再看、缓存预览里的一条:队列是那一节对应的列表,不是这条视频的归属。
@@ -2375,8 +2342,6 @@ private fun RootTabs(
                     focusSearchNonce = focusSearchNonce,
                     searchHomeClicks = searchHomeClicks,
                     container = container,
-                    hasVideoPage = hasVideoPage,
-                    onPlayDraftQueue = onPlayDraftQueue,
                     onVideoClick = onVideoClick,
                     onVideoInContext = onVideoInContext,
                     onUserClick = onUserClick,
@@ -2419,8 +2384,6 @@ private fun RootTabs(
                     focusSearchNonce = focusSearchNonce,
                     searchHomeClicks = searchHomeClicks,
                     container = container,
-                    hasVideoPage = hasVideoPage,
-                    onPlayDraftQueue = onPlayDraftQueue,
                     onVideoClick = onVideoClick,
                     onVideoInContext = onVideoInContext,
                     onUserClick = onUserClick,
@@ -2935,8 +2898,6 @@ private fun RootTabsContent(
     focusSearchNonce: Int,
     searchHomeClicks: Int,
     container: AppContainer,
-    hasVideoPage: Boolean,
-    onPlayDraftQueue: (String?) -> Unit,
     onVideoClick: (String) -> Unit,
     onVideoInContext: (String, QueueContext) -> Unit,
     onUserClick: (Long) -> Unit,
@@ -3026,166 +2987,6 @@ private fun RootTabsContent(
                 )
             }
             }
-        }
-        DraftQueueOverlay(
-            container = container,
-            hasVideoPage = hasVideoPage,
-            onPlayDraftQueue = onPlayDraftQueue,
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun BoxScope.DraftQueueOverlay(
-    container: AppContainer,
-    hasVideoPage: Boolean,
-    onPlayDraftQueue: (String?) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val draftItems by container.customQueueDraft.items.collectAsStateWithLifecycle()
-    var draftSheetOpen by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(draftItems.isEmpty(), hasVideoPage) {
-        if (draftItems.isEmpty() || hasVideoPage) draftSheetOpen = false
-    }
-    AnimatedVisibility(
-        visible = !hasVideoPage && draftItems.isNotEmpty() && !draftSheetOpen,
-        modifier = modifier.align(Alignment.BottomCenter),
-    ) {
-        DraftQueueBar(
-            count = draftItems.size,
-            onOpen = { draftSheetOpen = true },
-            onPlay = { onPlayDraftQueue(null) },
-            onClear = container.customQueueDraft::clear,
-        )
-    }
-    if (draftSheetOpen && !hasVideoPage && draftItems.isNotEmpty()) {
-        val draftRows = remember(draftItems) {
-            draftItems.map { item ->
-                EpisodeRow(
-                    bvid = item.bvid,
-                    title = item.title,
-                    upName = item.upName,
-                    coverUrl = item.coverUrl,
-                    durationSeconds = item.durationSeconds,
-                    isCurrent = false,
-                )
-            }
-        }
-        val draftEditActions = remember(container.customQueueDraft) {
-            QueueEditActions(
-                onMove = container.customQueueDraft::move,
-                onRemove = container.customQueueDraft::remove,
-                onPlayNext = { item -> container.customQueueDraft.enqueue(item, playNext = true) },
-                allowRemoveLast = true,
-            )
-        }
-        PaneSheet(
-            onDismissRequest = { draftSheetOpen = false },
-            title = stringResource(Res.string.queue_draft_summary, draftItems.size),
-            headerTrailing = {
-                TextButton(
-                    onClick = {
-                        container.customQueueDraft.clear()
-                        draftSheetOpen = false
-                    },
-                ) {
-                    Text(stringResource(Res.string.action_clear))
-                }
-                FilledTonalButton(
-                    onClick = {
-                        draftSheetOpen = false
-                        onPlayDraftQueue(null)
-                    },
-                    contentPadding = PaddingValues(horizontal = Spacing.Cozy, vertical = Spacing.Hair),
-                ) {
-                    Text(
-                        text = stringResource(Res.string.queue_draft_play),
-                        style = MaterialTheme.typography.labelLargeEmphasized,
-                    )
-                }
-            },
-        ) {
-            EpisodeList(
-                rows = draftRows,
-                onSelect = { target ->
-                    if (target is EpisodeTarget.Video) {
-                        draftSheetOpen = false
-                        onPlayDraftQueue(target.bvid)
-                    }
-                },
-                editActions = draftEditActions,
-                editing = true,
-                contentPadding = PaddingValues(
-                    start = Spacing.Comfortable,
-                    end = Spacing.Comfortable,
-                    bottom = Spacing.Loose,
-                ),
-                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun DraftQueueBar(
-    count: Int,
-    onOpen: () -> Unit,
-    onPlay: () -> Unit,
-    onClear: () -> Unit,
-) {
-    HorizontalFloatingToolbar(
-        expanded = true,
-        colors = FloatingToolbarDefaults.standardFloatingToolbarColors(),
-        modifier = Modifier
-            .navigationBarsPadding()
-            .padding(horizontal = Spacing.Comfortable, vertical = Spacing.Tight),
-    ) {
-        Row(
-            modifier = Modifier
-                .clip(MaterialTheme.shapes.large)
-                .clickable(role = Role.Button, onClick = onOpen)
-                .padding(horizontal = Spacing.Tight, vertical = Spacing.Tight),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Spacing.Tight),
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Outlined.PlaylistPlay,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(Dimens.IconInline),
-            )
-            Text(
-                text = stringResource(Res.string.queue_draft_summary, count),
-                style = MaterialTheme.typography.labelLargeEmphasized.tabular,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Spacer(Modifier.width(Spacing.Tight))
-        FilledTonalButton(
-            onClick = onPlay,
-            contentPadding = PaddingValues(horizontal = Spacing.Cozy, vertical = Spacing.Hair),
-        ) {
-            Icon(
-                imageVector = Icons.Filled.PlayArrow,
-                contentDescription = null,
-                modifier = Modifier.size(Dimens.IconInline),
-            )
-            Text(
-                text = stringResource(Res.string.queue_draft_play),
-                style = MaterialTheme.typography.labelLargeEmphasized,
-                modifier = Modifier.padding(start = Spacing.Hair),
-            )
-        }
-        IconButton(onClick = onClear) {
-            Icon(
-                imageVector = Icons.Filled.Close,
-                contentDescription = stringResource(Res.string.action_clear),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(Dimens.IconInline),
-            )
         }
     }
 }
@@ -3549,6 +3350,7 @@ private fun SettingsPageRoute(
             onSearchLandingChange = vm::setSearchLanding,
             onPredictiveBackChange = vm::setPredictiveBack,
             onVideoGridColumnsChange = vm::setVideoGridColumns,
+            onCompactTwoColumnGridChange = vm::setCompactTwoColumnGrid,
             onLanguageChange = system::applyLanguage,
             onBack = onBack,
         )
@@ -4381,6 +4183,7 @@ private val ToViewFabClearance = 88.dp
 @Composable
 private fun ToViewListRoute(
     container: AppContainer,
+    allowedMids: Set<Long>? = null,
     onVideoClick: (String) -> Unit,
     onListen: (String) -> Unit,
     onUpClick: (Long) -> Unit,
@@ -4451,20 +4254,22 @@ private fun ToViewListRoute(
                 onRefresh = vm::refresh,
                 focusRequestNonce = searchFocusNonce,
                 actions = {
-                    IconButton(
-                        onClick = { confirmingClear = ToViewClear.Invalid },
-                        enabled = !state.clearing && state.items.isNotEmpty(),
-                    ) {
-                        Icon(
-                            Icons.Outlined.LinkOff,
-                            contentDescription = stringResource(Res.string.toview_clear_invalid),
-                        )
+                    if (allowedMids == null) {
+                        IconButton(
+                            onClick = { confirmingClear = ToViewClear.Invalid },
+                            enabled = !state.clearing && state.items.isNotEmpty(),
+                        ) {
+                            Icon(
+                                Icons.Outlined.LinkOff,
+                                contentDescription = stringResource(Res.string.toview_clear_invalid),
+                            )
+                        }
                     }
                 },
             )
         },
         floatingActionButton = {
-            val finishedCount = state.items.count { it.isFinished }
+            val finishedCount = if (allowedMids == null) state.items.count { it.isFinished } else 0
             AnimatedVisibility(
                 visible = finishedCount > 0 && !state.clearing,
                 enter = scaleIn() + fadeIn(),
@@ -4493,6 +4298,7 @@ private fun ToViewListRoute(
             onUpClick = onUpClick,
             onRefresh = vm::refresh,
             searchQuery = searchQuery,
+            allowedMids = allowedMids,
             contentPadding = PaddingValues(
                 start = insets.calculateStartPadding(layoutDirection),
                 top = insets.calculateTopPadding(),
@@ -4685,9 +4491,9 @@ private fun FollowingsRoute(
 private fun NightModeHomeRoute(
     container: AppContainer,
     activeStatus: NightWindowStatus.Active?,
-    hasVideoPage: Boolean,
-    onPlayDraftQueue: (String?) -> Unit,
     onVideoClick: (bvid: String, upMid: Long) -> Unit,
+    onListen: (bvid: String, upMid: Long) -> Unit,
+    onSearchHitClick: (dev.bilby.ui.night.NightSearchHit) -> Unit,
     onOpenSpace: (Long) -> Unit,
     onOpenFavFolder: (dev.bilby.data.WhitelistedFavFolder) -> Unit,
     onOpenCollectedSeason: (dev.bilby.data.WhitelistedCollectedSeason) -> Unit,
@@ -4703,18 +4509,50 @@ private fun NightModeHomeRoute(
                 NightModeViewModel(
                     spaceRepository = container.spaceRepository,
                     toViewRepository = container.toViewRepository,
+                    favRepository = container.favRepository,
                 )
             }
         },
     )
+    val toViewVm: ToViewViewModel = viewModel(
+        key = "night-mode-toview",
+        factory = viewModelFactory {
+            initializer { ToViewViewModel(container.toViewRepository) }
+        },
+    )
+    val snackbarHostState = remember { SnackbarHostState() }
     val activeRules = activeStatus?.activeRules.orEmpty()
     val activeAllowedUps = activeStatus?.allowedUps.orEmpty()
     val activeAllowedFavFolders = activeStatus?.allowedFavFolders.orEmpty()
     val activeAllowedCollectedSeasons = activeStatus?.allowedCollectedSeasons.orEmpty()
-    LaunchedEffect(activeAllowedUps) {
-        vm.syncActiveContext(activeAllowedUps)
+    val allowedMids = remember(activeAllowedUps) {
+        activeAllowedUps.map { it.mid }.toSet()
+    }
+    LaunchedEffect(activeAllowedUps, activeAllowedFavFolders, activeAllowedCollectedSeasons) {
+        vm.syncActiveContext(activeAllowedUps, activeAllowedFavFolders, activeAllowedCollectedSeasons)
     }
     val state by vm.state.collectAsStateWithLifecycle()
+    val toViewState by toViewVm.state.collectAsStateWithLifecycle()
+
+    val removedMessage = stringResource(Res.string.toview_removed)
+    val undoLabel = stringResource(Res.string.action_undo)
+    LaunchedEffect(toViewState.lastRemoved) {
+        val removed = toViewState.lastRemoved ?: return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = removedMessage,
+            actionLabel = undoLabel,
+            duration = SnackbarDuration.Short,
+        )
+        if (result == SnackbarResult.ActionPerformed) toViewVm.undoDelete(removed) else toViewVm.consumeRemoved()
+    }
+    val toViewNotice = toViewState.notice
+    val toViewNoticeText = toViewNotice?.let { stringResource(it.action, stringResource(it.reason)) }
+    LaunchedEffect(toViewNotice?.id) {
+        if (toViewNotice == null || toViewNoticeText == null) return@LaunchedEffect
+        snackbarHostState.showSnackbar(toViewNoticeText)
+        toViewVm.dismissNotice(toViewNotice)
+    }
+
     NightModeScreen(
         activeRules = activeRules,
         windowEndEpochMillis = activeStatus?.window?.endEpochMillis,
@@ -4727,23 +4565,36 @@ private fun NightModeHomeRoute(
         onRetry = vm::retry,
         onRefresh = vm::refresh,
         onVideoClick = { item -> onVideoClick(item.bvid, item.up.mid) },
-        onAddToView = vm::addToView,
+        onSearchHitClick = onSearchHitClick,
+        onSearchQueryChange = vm::onSearchQueryChange,
+        onSubmitSearch = vm::submitSearch,
+        onCloseSearch = vm::closeSearch,
+        onAddToView = { item -> vm.addToView(item, onAdded = toViewVm::refresh) },
         onClearToViewNotice = vm::clearToViewNotice,
         onOpenSpace = onOpenSpace,
         onOpenFavFolder = onOpenFavFolder,
         onOpenCollectedSeason = onOpenCollectedSeason,
+        toViewRefreshing = toViewState.loading && toViewState.items.isNotEmpty(),
+        onRefreshToView = toViewVm::refresh,
+        toViewContent = { contentPadding ->
+            ToViewScreen(
+                state = toViewState,
+                onDelete = { toViewVm.delete(it) },
+                onItemClick = { item -> onVideoClick(item.bvid, item.upMid) },
+                onRetry = toViewVm::retry,
+                onAscChanged = toViewVm::setAsc,
+                onListenItem = { item -> onListen(item.bvid, item.upMid) },
+                onUpClick = onOpenSpace,
+                onRefresh = toViewVm::refresh,
+                allowedMids = allowedMids,
+                contentPadding = contentPadding,
+            )
+        },
+        snackbarHostState = snackbarHostState,
         onOpenHistory = onOpenHistory,
         onOpenOffline = onOpenOffline,
         onOpenSettings = onOpenSettings,
         onTempExit = onTempExit,
-        bottomOverlay = {
-            DraftQueueOverlay(
-                container = container,
-                hasVideoPage = hasVideoPage,
-                onPlayDraftQueue = onPlayDraftQueue,
-                modifier = Modifier.navigationBarsPadding(),
-            )
-        },
     )
 }
 

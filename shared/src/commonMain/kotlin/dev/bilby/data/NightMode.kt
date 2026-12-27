@@ -43,11 +43,29 @@ data class WhitelistedCollectedSeason(
     val isSeason: Boolean = true,
 )
 
+/** 单个白名单规则下的一条时间段配置（支持备注、起止时间与重复星期）。 */
+@Serializable
+data class ScheduleTimeSlot(
+    val id: String,
+    val label: String = "",
+    val startMinuteOfDay: Int = DEFAULT_NIGHT_START_MINUTE,
+    val endMinuteOfDay: Int = DEFAULT_NIGHT_END_MINUTE,
+    val daysOfWeek: Set<Int> = emptySet(),
+) {
+    fun normalized(): ScheduleTimeSlot = copy(
+        label = label.trim(),
+        startMinuteOfDay = startMinuteOfDay.coerceIn(0, MINUTES_PER_DAY - 1),
+        endMinuteOfDay = endMinuteOfDay.coerceIn(0, MINUTES_PER_DAY - 1),
+        daysOfWeek = daysOfWeek.filterTo(LinkedHashSet()) { it in 1..7 }.let { if (it.size == 7) emptySet() else it },
+    )
+}
+
 /**
  * 单条定时白名单时段规则。
  *
  * [daysOfWeek] 使用 ISO 星期编号 `1..7`（周一为 1，周日为 7）；空集合表示每天生效。
  * 跨午夜时段（[startMinuteOfDay] > [endMinuteOfDay]）的星期归属锚定于起始日。
+ * [timeSlots] 允许同一套白名单绑定多个时间段；为空时兼容读取主字段作为单时段。
  */
 @Serializable
 data class ScheduleRule(
@@ -57,10 +75,24 @@ data class ScheduleRule(
     val startMinuteOfDay: Int = DEFAULT_NIGHT_START_MINUTE,
     val endMinuteOfDay: Int = DEFAULT_NIGHT_END_MINUTE,
     val daysOfWeek: Set<Int> = emptySet(),
+    val timeSlots: List<ScheduleTimeSlot> = emptyList(),
     val allowedUps: List<WhitelistedUp> = emptyList(),
     val allowedFavFolders: List<WhitelistedFavFolder> = emptyList(),
     val allowedCollectedSeasons: List<WhitelistedCollectedSeason> = emptyList(),
 ) {
+    val effectiveTimeSlots: List<ScheduleTimeSlot>
+        get() = timeSlots.ifEmpty {
+            listOf(
+                ScheduleTimeSlot(
+                    id = "$id-primary",
+                    label = "",
+                    startMinuteOfDay = startMinuteOfDay,
+                    endMinuteOfDay = endMinuteOfDay,
+                    daysOfWeek = daysOfWeek,
+                ),
+            )
+        }
+
     val allowedMids: Set<Long>
         get() = allowedUps.mapTo(HashSet()) { it.mid }
 
@@ -73,15 +105,22 @@ data class ScheduleRule(
     val hasAnyWhitelist: Boolean
         get() = allowedUps.isNotEmpty() || allowedFavFolders.isNotEmpty() || allowedCollectedSeasons.isNotEmpty()
 
-    fun normalized(): ScheduleRule = copy(
-        name = name.trim(),
-        startMinuteOfDay = startMinuteOfDay.coerceIn(0, MINUTES_PER_DAY - 1),
-        endMinuteOfDay = endMinuteOfDay.coerceIn(0, MINUTES_PER_DAY - 1),
-        daysOfWeek = daysOfWeek.filterTo(LinkedHashSet()) { it in 1..7 }.let { if (it.size == 7) emptySet() else it },
-        allowedUps = allowedUps.distinctBy { it.mid },
-        allowedFavFolders = allowedFavFolders.distinctBy { it.id },
-        allowedCollectedSeasons = allowedCollectedSeasons.distinctBy { it.isSeason to it.id },
-    )
+    fun normalized(): ScheduleRule {
+        val cleanSlots = timeSlots.distinctBy { it.id }.map { it.normalized() }
+        val primary = cleanSlots.firstOrNull()
+        return copy(
+            name = name.trim(),
+            startMinuteOfDay = (primary?.startMinuteOfDay ?: startMinuteOfDay).coerceIn(0, MINUTES_PER_DAY - 1),
+            endMinuteOfDay = (primary?.endMinuteOfDay ?: endMinuteOfDay).coerceIn(0, MINUTES_PER_DAY - 1),
+            daysOfWeek = (primary?.daysOfWeek ?: daysOfWeek)
+                .filterTo(LinkedHashSet()) { it in 1..7 }
+                .let { if (it.size == 7) emptySet() else it },
+            timeSlots = cleanSlots,
+            allowedUps = allowedUps.distinctBy { it.mid },
+            allowedFavFolders = allowedFavFolders.distinctBy { it.id },
+            allowedCollectedSeasons = allowedCollectedSeasons.distinctBy { it.isSeason to it.id },
+        )
+    }
 }
 
 /**
@@ -201,47 +240,47 @@ fun computeNextNightEndEpochMillis(
     }
 }
 
-private fun ScheduleRule.matchesAnchorDate(date: LocalDate): Boolean {
+private fun ScheduleTimeSlot.matchesAnchorDate(date: LocalDate): Boolean {
     val days = daysOfWeek
     if (days.isEmpty()) return true
     return date.dayOfWeek.value in days
 }
 
 private fun buildWindowForAnchorDate(
-    rule: ScheduleRule,
+    slot: ScheduleTimeSlot,
     anchorDate: LocalDate,
     zoneId: ZoneId,
 ): ActiveNightWindow? {
-    if (!rule.matchesAnchorDate(anchorDate)) return null
-    val startMinute = rule.startMinuteOfDay.coerceIn(0, MINUTES_PER_DAY - 1)
-    val endMinute = rule.endMinuteOfDay.coerceIn(0, MINUTES_PER_DAY - 1)
+    if (!slot.matchesAnchorDate(anchorDate)) return null
+    val startMinute = slot.startMinuteOfDay.coerceIn(0, MINUTES_PER_DAY - 1)
+    val endMinute = slot.endMinuteOfDay.coerceIn(0, MINUTES_PER_DAY - 1)
     val start = toEpochMillis(anchorDate, startMinute, zoneId)
     val endDate = if (startMinute < endMinute) anchorDate else anchorDate.plusDays(1)
     val end = toEpochMillis(endDate, endMinute, zoneId)
     return if (end > start) ActiveNightWindow(start, end) else null
 }
 
-internal fun findCoveringRuleWindow(
-    rule: ScheduleRule,
+private fun findCoveringSlotWindow(
+    slot: ScheduleTimeSlot,
     nowEpochMillis: Long,
-    zoneId: ZoneId = ZoneId.systemDefault(),
+    zoneId: ZoneId,
 ): ActiveNightWindow? {
-    val startMinute = rule.startMinuteOfDay.coerceIn(0, MINUTES_PER_DAY - 1)
-    val endMinute = rule.endMinuteOfDay.coerceIn(0, MINUTES_PER_DAY - 1)
+    val startMinute = slot.startMinuteOfDay.coerceIn(0, MINUTES_PER_DAY - 1)
+    val endMinute = slot.endMinuteOfDay.coerceIn(0, MINUTES_PER_DAY - 1)
     val today = Instant.ofEpochMilli(nowEpochMillis).atZone(zoneId).toLocalDate()
 
     return when {
         startMinute < endMinute -> {
-            val w = buildWindowForAnchorDate(rule, today, zoneId) ?: return null
+            val w = buildWindowForAnchorDate(slot, today, zoneId) ?: return null
             if (nowEpochMillis in w.startEpochMillis until w.endEpochMillis) w else null
         }
 
         else -> {
-            val tonight = buildWindowForAnchorDate(rule, today, zoneId)
+            val tonight = buildWindowForAnchorDate(slot, today, zoneId)
             if (tonight != null && nowEpochMillis in tonight.startEpochMillis until tonight.endEpochMillis) {
                 tonight
             } else {
-                val yesterday = buildWindowForAnchorDate(rule, today.minusDays(1), zoneId)
+                val yesterday = buildWindowForAnchorDate(slot, today.minusDays(1), zoneId)
                 if (yesterday != null && nowEpochMillis in yesterday.startEpochMillis until yesterday.endEpochMillis) {
                     yesterday
                 } else {
@@ -251,6 +290,32 @@ internal fun findCoveringRuleWindow(
         }
     }
 }
+
+internal fun findCoveringRuleWindow(
+    rule: ScheduleRule,
+    nowEpochMillis: Long,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): ActiveNightWindow? {
+    val hits = rule.effectiveTimeSlots.mapNotNull { findCoveringSlotWindow(it, nowEpochMillis, zoneId) }
+    if (hits.isEmpty()) return null
+    return ActiveNightWindow(
+        startEpochMillis = hits.minOf { it.startEpochMillis },
+        endEpochMillis = hits.maxOf { it.endEpochMillis },
+    )
+}
+
+/**
+ * 计算手动开启某条规则（或手动开启期间编辑该规则）时的截止时间戳：
+ * 优先取当前命中的时段窗口结束时间；若当前不在任何时段内，则取所有时段中最近的下一个结束时间。
+ */
+fun computeManualRuleEndEpochMillis(
+    rule: ScheduleRule,
+    nowEpochMillis: Long,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): Long = findCoveringRuleWindow(rule, nowEpochMillis, zoneId)?.endEpochMillis
+    ?: rule.effectiveTimeSlots.minOf {
+        computeNextNightEndEpochMillis(it.endMinuteOfDay, nowEpochMillis, zoneId)
+    }
 
 /**
  * 计算从 [nowEpochMillis] 所在生效窗口出发，所有严格重叠相连的启用规则合并后的结束时间戳。
@@ -274,9 +339,11 @@ fun computeTempExitUntilEpochMillis(
     val today = Instant.ofEpochMilli(nowEpochMillis).atZone(zoneId).toLocalDate()
     val candidates = ArrayList<ActiveNightWindow>(enabledRules.size * 3)
     for (rule in enabledRules) {
-        buildWindowForAnchorDate(rule, today.minusDays(1), zoneId)?.let(candidates::add)
-        buildWindowForAnchorDate(rule, today, zoneId)?.let(candidates::add)
-        buildWindowForAnchorDate(rule, today.plusDays(1), zoneId)?.let(candidates::add)
+        for (slot in rule.effectiveTimeSlots) {
+            buildWindowForAnchorDate(slot, today.minusDays(1), zoneId)?.let(candidates::add)
+            buildWindowForAnchorDate(slot, today, zoneId)?.let(candidates::add)
+            buildWindowForAnchorDate(slot, today.plusDays(1), zoneId)?.let(candidates::add)
+        }
     }
     candidates.sortBy { it.startEpochMillis }
 

@@ -4,11 +4,16 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.bilby.api.BiliResult
+import dev.bilby.data.FavRepository
+import dev.bilby.data.QueueContext
 import dev.bilby.data.SpaceArchiveOrder
 import dev.bilby.data.SpaceRepository
 import dev.bilby.data.SpaceVideoItem
 import dev.bilby.data.ToViewRepository
+import dev.bilby.data.WhitelistedCollectedSeason
+import dev.bilby.data.WhitelistedFavFolder
 import dev.bilby.data.WhitelistedUp
+import dev.bilby.formatDurationSeconds
 import dev.bilby.resources.Res
 import dev.bilby.resources.feed_toview_added
 import dev.bilby.resources.feed_toview_failed
@@ -44,6 +49,18 @@ data class NightToViewNotice(
 )
 
 @Immutable
+data class NightSearchHit(
+    val bvid: String,
+    val title: String,
+    val coverUrl: String,
+    val durationText: String,
+    val upName: String,
+    val upMid: Long,
+    val sourceLabel: String,
+    val queueContext: QueueContext,
+)
+
+@Immutable
 data class NightModeUiState(
     val allowedUps: List<WhitelistedUp> = emptyList(),
     val selectedMid: Long? = null,
@@ -55,14 +72,20 @@ data class NightModeUiState(
     val error: StringResource? = null,
     val singleUpTotalCount: Int = 0,
     val toViewNotice: NightToViewNotice? = null,
+    val searchQuery: String = "",
+    val appliedSearchQuery: String = "",
+    val searchLoading: Boolean = false,
+    val searchResults: List<NightSearchHit> = emptyList(),
+    val searchError: StringResource? = null,
 )
 
 /**
- * 定时白名单视图的状态管理：仅从当前生效白名单 UP 主的点播投稿拉取，不支持动态、直播或全局推荐。
+ * 定时白名单视图的状态管理：仅从当前生效白名单 UP 主、收藏夹与订阅合集拉取或搜索点播视频。
  */
 class NightModeViewModel(
     private val spaceRepository: SpaceRepository,
     private val toViewRepository: ToViewRepository,
+    private val favRepository: FavRepository? = null,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(NightModeUiState())
@@ -73,9 +96,244 @@ class NightModeViewModel(
     private var loadJob: Job? = null
     private var session: MergeSession? = null
     private var noticeId = 0L
+    private var allowedFavFolders: List<WhitelistedFavFolder> = emptyList()
+    private var allowedCollectedSeasons: List<WhitelistedCollectedSeason> = emptyList()
+    private var searchJob: Job? = null
+    private var searchGeneration = 0L
 
-    fun syncActiveContext(ups: List<WhitelistedUp>) {
+    fun syncActiveContext(
+        ups: List<WhitelistedUp>,
+        favFolders: List<WhitelistedFavFolder> = emptyList(),
+        collectedSeasons: List<WhitelistedCollectedSeason> = emptyList(),
+    ) {
+        val prevUpMids = _state.value.allowedUps.map { it.mid }
+        val prevFavIds = allowedFavFolders.map { it.id }
+        val prevSeasonKeys = allowedCollectedSeasons.map { it.isSeason to it.id }
+        val nextUpMids = ups.map { it.mid }
+        val nextFavIds = favFolders.map { it.id }
+        val nextSeasonKeys = collectedSeasons.map { it.isSeason to it.id }
+        val contextChanged = prevUpMids != nextUpMids || prevFavIds != nextFavIds || prevSeasonKeys != nextSeasonKeys
+
+        allowedFavFolders = favFolders
+        allowedCollectedSeasons = collectedSeasons
         onAllowedUpsChanged(ups)
+
+        if (contextChanged && _state.value.appliedSearchQuery.isNotBlank()) {
+            if (ups.isEmpty() && favFolders.isEmpty() && collectedSeasons.isEmpty()) {
+                closeSearch()
+            } else {
+                submitSearch()
+            }
+        }
+    }
+
+    fun onSearchQueryChange(query: String) {
+        _state.update { it.copy(searchQuery = query) }
+    }
+
+    fun submitSearch() {
+        val keyword = _state.value.searchQuery.trim()
+        if (keyword.isEmpty()) return
+        searchGeneration++
+        val gen = searchGeneration
+        searchJob?.cancel()
+        val ups = _state.value.allowedUps
+        val favs = allowedFavFolders
+        val seasons = allowedCollectedSeasons
+        _state.update {
+            it.copy(
+                appliedSearchQuery = keyword,
+                searchLoading = true,
+                searchResults = emptyList(),
+                searchError = null,
+            )
+        }
+        searchJob = viewModelScope.launch {
+            val hits = ArrayList<NightSearchHit>()
+            val seen = HashSet<String>()
+            var anySuccess = false
+            var lastError: StringResource? = null
+            coroutineScope {
+                val upJobs = ups.map { up ->
+                    async {
+                        up to spaceRepository.loadArchives(up.mid, page = 1, order = SpaceArchiveOrder.Pubdate, keyword = keyword)
+                    }
+                }
+                val favJobs = if (favRepository != null) {
+                    favs.map { folder ->
+                        async {
+                            folder to favRepository.folderContents(folder.id, page = 1, keyword = keyword)
+                        }
+                    }
+                } else {
+                    emptyList()
+                }
+                val seasonJobs = seasons.map { season ->
+                    async {
+                        if (season.isSeason) {
+                            season to loadAllSeasonPages(season)
+                        } else if (favRepository != null) {
+                            season to favRepository.folderContents(season.id, page = 1, keyword = keyword)
+                        } else {
+                            season to null
+                        }
+                    }
+                }
+
+                for ((up, res) in upJobs.awaitAll()) {
+                    if (gen != searchGeneration) return@coroutineScope
+                    when (res) {
+                        is BiliResult.Ok -> {
+                            anySuccess = true
+                            for (v in res.value.items) {
+                                if (seen.add(v.bvid)) {
+                                    hits.add(
+                                        NightSearchHit(
+                                            bvid = v.bvid,
+                                            title = v.title,
+                                            coverUrl = v.coverUrl,
+                                            durationText = v.durationText,
+                                            upName = up.name,
+                                            upMid = up.mid,
+                                            sourceLabel = up.name,
+                                            queueContext = QueueContext.UpArchive(
+                                                mid = up.mid,
+                                                order = SpaceArchiveOrder.Pubdate,
+                                                keyword = keyword,
+                                                page = 1,
+                                                upName = up.name,
+                                            ),
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+
+                        else -> lastError = res.errorTextRes("白名单搜索 UP 投稿")
+                    }
+                }
+
+                for ((folder, res) in favJobs.awaitAll()) {
+                    if (gen != searchGeneration) return@coroutineScope
+                    when (res) {
+                        is BiliResult.Ok -> {
+                            anySuccess = true
+                            for (v in res.value.items) {
+                                if (v.playable && seen.add(v.bvid)) {
+                                    hits.add(
+                                        NightSearchHit(
+                                            bvid = v.bvid,
+                                            title = v.title,
+                                            coverUrl = v.coverUrl,
+                                            durationText = formatDurationSeconds(v.durationSeconds),
+                                            upName = v.upName,
+                                            upMid = v.upMid,
+                                            sourceLabel = folder.title,
+                                            queueContext = QueueContext.FavFolder(
+                                                mediaId = folder.id,
+                                                title = folder.title,
+                                                page = 1,
+                                                keyword = keyword,
+                                            ),
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+
+                        else -> lastError = res.errorTextRes("白名单搜索收藏夹")
+                    }
+                }
+
+                for ((season, res) in seasonJobs.awaitAll()) {
+                    if (gen != searchGeneration) return@coroutineScope
+                    when (res) {
+                        is BiliResult.Ok<*> -> {
+                            anySuccess = true
+                            when (val data = res.value) {
+                                is dev.bilby.data.SpaceCollectionDetailPage -> {
+                                    for (v in data.items) {
+                                        val matches = v.title.contains(keyword, ignoreCase = true) ||
+                                            v.bvid.equals(keyword, ignoreCase = true)
+                                        if (matches && seen.add(v.bvid)) {
+                                            hits.add(
+                                                NightSearchHit(
+                                                    bvid = v.bvid,
+                                                    title = v.title,
+                                                    coverUrl = v.coverUrl,
+                                                    durationText = v.durationText,
+                                                    upName = season.upName,
+                                                    upMid = season.upMid,
+                                                    sourceLabel = season.title,
+                                                    queueContext = QueueContext.Collection(
+                                                        mid = season.upMid,
+                                                        id = season.id,
+                                                        isSeason = true,
+                                                        name = season.title,
+                                                    ),
+                                                ),
+                                            )
+                                        }
+                                    }
+                                }
+
+                                is dev.bilby.data.FavPage -> {
+                                    for (v in data.items) {
+                                        if (v.playable && seen.add(v.bvid)) {
+                                            hits.add(
+                                                NightSearchHit(
+                                                    bvid = v.bvid,
+                                                    title = v.title,
+                                                    coverUrl = v.coverUrl,
+                                                    durationText = formatDurationSeconds(v.durationSeconds),
+                                                    upName = v.upName,
+                                                    upMid = v.upMid,
+                                                    sourceLabel = season.title,
+                                                    queueContext = QueueContext.FavFolder(
+                                                        mediaId = season.id,
+                                                        title = season.title,
+                                                        page = 1,
+                                                        keyword = keyword,
+                                                    ),
+                                                ),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        is BiliResult.ApiError, is BiliResult.Failure -> {
+                            lastError = res.errorTextRes("白名单搜索订阅合集")
+                        }
+
+                        null -> Unit
+                    }
+                }
+            }
+            if (gen != searchGeneration) return@launch
+            _state.update {
+                it.copy(
+                    searchLoading = false,
+                    searchResults = hits,
+                    searchError = if (hits.isEmpty() && !anySuccess) lastError else null,
+                )
+            }
+        }
+    }
+
+    fun closeSearch() {
+        searchGeneration++
+        searchJob?.cancel()
+        _state.update {
+            it.copy(
+                searchQuery = "",
+                appliedSearchQuery = "",
+                searchLoading = false,
+                searchResults = emptyList(),
+                searchError = null,
+            )
+        }
     }
 
     fun selectUp(mid: Long?) {
@@ -183,15 +441,51 @@ class NightModeViewModel(
         }
     }
 
-    fun addToView(item: NightVideoItem) {
+    fun addToView(item: NightVideoItem, onAdded: (() -> Unit)? = null) {
         viewModelScope.launch {
             val message = when (toViewRepository.add(item.bvid)) {
-                is BiliResult.Ok -> Res.string.feed_toview_added
+                is BiliResult.Ok -> {
+                    onAdded?.invoke()
+                    Res.string.feed_toview_added
+                }
                 else -> Res.string.feed_toview_failed
             }
             noticeId += 1
             _state.update { it.copy(toViewNotice = NightToViewNotice(noticeId, message)) }
         }
+    }
+
+    private suspend fun loadAllSeasonPages(
+        season: WhitelistedCollectedSeason,
+    ): BiliResult<dev.bilby.data.SpaceCollectionDetailPage> {
+        val first = spaceRepository.loadCollectionDetail(
+            mid = season.upMid,
+            id = season.id,
+            isSeason = true,
+            page = 1,
+        )
+        if (first !is BiliResult.Ok) return first
+        val firstPage = first.value
+        val pageSize = dev.bilby.data.SpaceRepository.COLLECTION_PAGE_SIZE
+        if (firstPage.items.isEmpty() || firstPage.items.size >= firstPage.total) return first
+        val allItems = firstPage.items.toMutableList()
+        val maxPages = ((firstPage.total + pageSize - 1) / pageSize).coerceAtMost(MAX_SEASON_SEARCH_PAGES)
+        for (page in 2..maxPages) {
+            val next = spaceRepository.loadCollectionDetail(
+                mid = season.upMid,
+                id = season.id,
+                isSeason = true,
+                page = page,
+            )
+            if (next is BiliResult.Ok) {
+                if (next.value.items.isEmpty()) break
+                allItems.addAll(next.value.items)
+                if (allItems.size >= next.value.total) break
+            } else {
+                break
+            }
+        }
+        return BiliResult.Ok(firstPage.copy(items = allItems))
     }
 
     fun clearToViewNotice() {
@@ -441,5 +735,9 @@ class NightModeViewModel(
                 lastError = lastError,
             )
         }
+    }
+
+    private companion object {
+        const val MAX_SEASON_SEARCH_PAGES = 10
     }
 }
