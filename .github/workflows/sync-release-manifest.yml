@@ -1,0 +1,56 @@
+name: Sync release manifest notes
+
+on:
+  release:
+    types: [published, edited]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-release-manifest-${{ github.event.release.tag_name }}
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    if: ${{ !github.event.release.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sync release body into release.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+          RELEASE_BODY: ${{ github.event.release.body }}
+        run: |
+          set -euo pipefail
+          if ! gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p release.json --clobber; then
+            echo "No release.json asset found for $TAG; skipping."
+            exit 0
+          fi
+
+          set +e
+          python3 - <<'PY'
+          import json, os, sys
+
+          path = "release.json"
+          new_body = os.environ.get("RELEASE_BODY", "")
+          with open(path, "r", encoding="utf-8") as f:
+              data = json.load(f)
+
+          if data.get("body", "") == new_body:
+              print("release.json body already up to date.")
+              sys.exit(10)
+
+          data["body"] = new_body
+          with open(path, "w", encoding="utf-8") as f:
+              json.dump(data, f, ensure_ascii=False, indent=1)
+          PY
+          rc=$?
+          set -e
+          if [ "$rc" -eq 10 ]; then
+            exit 0
+          elif [ "$rc" -ne 0 ]; then
+            exit "$rc"
+          fi
+
+          gh release upload "$TAG" release.json --repo "$GITHUB_REPOSITORY" --clobber
