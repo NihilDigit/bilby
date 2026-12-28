@@ -87,8 +87,8 @@ import dev.bilby.data.NightModePrefs
 import dev.bilby.data.NightWindowStatus
 import dev.bilby.data.SettingsStore
 import dev.bilby.data.evaluateNightMode
+import dev.bilby.data.formatEpochRange
 import dev.bilby.data.formatEpochTime
-import dev.bilby.data.formatNightRange
 import dev.bilby.data.withScheme
 import dev.bilby.resources.*
 import dev.bilby.stringResource
@@ -359,7 +359,9 @@ private fun NightModeCategoryRow(
                 } else {
                     val label = if (status.activeRules.size == 1) {
                         val rule = status.activeRules.first()
-                        rule.name.ifBlank { formatNightRange(rule.startMinuteOfDay, rule.endMinuteOfDay) }
+                        rule.name.ifBlank {
+                            formatEpochRange(status.window.startEpochMillis, status.window.endEpochMillis)
+                        }
                     } else {
                         stringResource(Res.string.night_mode_multi_active_count, status.activeRules.size)
                     }

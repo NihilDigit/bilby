@@ -31,8 +31,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DownloadForOffline
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mail
 import androidx.compose.foundation.selection.toggleable
@@ -40,6 +43,8 @@ import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PeopleAlt
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.outlined.WatchLater
 import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -368,7 +373,9 @@ fun ProfileScreen(
     val showFavFolders = LibrarySectionId.FavFolders !in hiddenSections
     val showCollectedSeasons = LibrarySectionId.CollectedSeasons !in hiddenSections
     val showOffline = LibrarySectionId.Offline !in hiddenSections
-    val allHidden = !showHistory && !showToView && !showFavFolders && !showCollectedSeasons && !showOffline
+    val collapsedSections = remember(hiddenSections) {
+        LibrarySectionId.entries.filter { it in hiddenSections }
+    }
 
     val headerRefreshing = (showHistory && state.history.loading && state.history.items.isNotEmpty()) ||
         (showToView && state.toView.loading && state.toView.items.isNotEmpty()) ||
@@ -417,6 +424,17 @@ fun ProfileScreen(
                 Spacer(Modifier.height(Spacing.Hair))
             }
 
+            if (collapsedSections.isNotEmpty()) {
+                CollapsedLibraryShortcuts(
+                    sections = collapsedSections,
+                    onOpenHistory = onOpenHistory,
+                    onOpenToView = onOpenToView,
+                    onOpenFavFolders = onOpenFavFolders,
+                    onOpenCollectedSeasons = onOpenCollectedSeasons,
+                    onOpenOffline = onOpenOffline,
+                )
+            }
+
             if (showHistory) {
                 HistorySection(state.history, wide, onVideoClick, onOpenHistory, onRetryHistory)
             }
@@ -437,9 +455,6 @@ fun ProfileScreen(
             }
             if (showOffline) {
                 OfflineSection(state.offline, state.offlineUsedBytes, wide, onOfflineItemClick, onOpenOffline)
-            }
-            if (allHidden) {
-                InlineSectionMessage(stringResource(Res.string.profile_customize_empty))
             }
 
             Spacer(Modifier.height(Spacing.Comfortable))
@@ -583,6 +598,75 @@ private fun librarySectionLabel(section: LibrarySectionId): String = when (secti
     LibrarySectionId.FavFolders -> stringResource(Res.string.fav_folders_title)
     LibrarySectionId.CollectedSeasons -> stringResource(Res.string.collected_seasons_title)
     LibrarySectionId.Offline -> stringResource(Res.string.offline_title)
+}
+
+private fun librarySectionIcon(section: LibrarySectionId) = when (section) {
+    LibrarySectionId.History -> Icons.Outlined.History
+    LibrarySectionId.ToView -> Icons.Outlined.WatchLater
+    LibrarySectionId.FavFolders -> Icons.Outlined.CollectionsBookmark
+    LibrarySectionId.CollectedSeasons -> Icons.Outlined.VideoLibrary
+    LibrarySectionId.Offline -> Icons.Outlined.DownloadForOffline
+}
+
+/**
+ * 在「自定义入口」中关闭预览货架的区块收纳为紧凑图标入口，点击直接进入对应二级页，
+ * 无需每次重新开启预览开关，也不触发预览列表请求。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CollapsedLibraryShortcuts(
+    sections: List<LibrarySectionId>,
+    onOpenHistory: () -> Unit,
+    onOpenToView: () -> Unit,
+    onOpenFavFolders: () -> Unit,
+    onOpenCollectedSeasons: () -> Unit,
+    onOpenOffline: () -> Unit,
+) {
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Spacing.Comfortable, vertical = Spacing.Tight),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Tight),
+        verticalArrangement = Arrangement.spacedBy(Spacing.Tight),
+    ) {
+        for (section in sections) {
+            val label = librarySectionLabel(section)
+            val onClick = when (section) {
+                LibrarySectionId.History -> onOpenHistory
+                LibrarySectionId.ToView -> onOpenToView
+                LibrarySectionId.FavFolders -> onOpenFavFolders
+                LibrarySectionId.CollectedSeasons -> onOpenCollectedSeasons
+                LibrarySectionId.Offline -> onOpenOffline
+            }
+            Surface(
+                onClick = onClick,
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.widthIn(min = 80.dp),
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(horizontal = Spacing.Cozy, vertical = Spacing.Tight),
+                ) {
+                    Icon(
+                        imageVector = librarySectionIcon(section),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
 }
 
 private val AccountAvatarSize = 56.dp

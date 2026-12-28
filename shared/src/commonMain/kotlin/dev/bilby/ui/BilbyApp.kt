@@ -4555,7 +4555,9 @@ private fun NightModeHomeRoute(
 
     NightModeScreen(
         activeRules = activeRules,
+        windowStartEpochMillis = activeStatus?.window?.startEpochMillis,
         windowEndEpochMillis = activeStatus?.window?.endEpochMillis,
+        activeSlotLabel = activeStatus?.activeSlots?.singleOrNull()?.label?.takeIf { it.isNotBlank() },
         state = state,
         allowedFavFolders = activeAllowedFavFolders,
         allowedCollectedSeasons = activeAllowedCollectedSeasons,

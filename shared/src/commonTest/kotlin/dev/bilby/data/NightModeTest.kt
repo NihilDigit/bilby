@@ -691,6 +691,26 @@ class NightModeTest {
         assertEquals(computeManualRuleEndEpochMillis(saved, now), engaged.manualUntilEpochMillis)
     }
 
+    @Test
+    fun `evaluateNightMode reports active slot window and label for second slot`() {
+        val rule = ScheduleRule(
+            id = "study",
+            name = "专注",
+            enabled = true,
+            timeSlots = listOf(
+                ScheduleTimeSlot(id = "s1", label = "早间", startMinuteOfDay = 8 * 60, endMinuteOfDay = 8 * 60 + 50),
+                ScheduleTimeSlot(id = "s2", label = "上午", startMinuteOfDay = 11 * 60, endMinuteOfDay = 11 * 60 + 50),
+            ),
+            allowedUps = listOf(WhitelistedUp(1L, "Up")),
+        ).normalized()
+        val prefs = NightModePrefs(enabled = true, rules = listOf(rule))
+        val status = evaluateNightMode(prefs, epoch(2026, 12, 28, 11, 4), utc) as NightWindowStatus.Active
+
+        assertEquals("11:00\u201311:50", formatEpochRange(status.window.startEpochMillis, status.window.endEpochMillis, utc))
+        assertEquals(listOf("s2"), status.activeSlots.map { it.id })
+        assertEquals("上午", status.activeSlots.single().label)
+    }
+
     private fun inMemoryPreferencesStore(initial: Preferences = emptyPreferences()): DataStore<Preferences> =
         object : DataStore<Preferences> {
             private val mutex = Mutex()

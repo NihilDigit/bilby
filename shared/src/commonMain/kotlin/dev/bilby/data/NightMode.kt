@@ -157,6 +157,7 @@ sealed interface NightWindowStatus {
     data class Active(
         val window: ActiveNightWindow,
         val activeRules: List<ScheduleRule> = emptyList(),
+        val activeSlots: List<ScheduleTimeSlot> = emptyList(),
         val allowedUps: List<WhitelistedUp> = emptyList(),
         val allowedFavFolders: List<WhitelistedFavFolder> = emptyList(),
         val allowedCollectedSeasons: List<WhitelistedCollectedSeason> = emptyList(),
@@ -291,16 +292,25 @@ private fun findCoveringSlotWindow(
     }
 }
 
+private fun findCoveringRuleHits(
+    rule: ScheduleRule,
+    nowEpochMillis: Long,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): List<Pair<ScheduleTimeSlot, ActiveNightWindow>> =
+    rule.effectiveTimeSlots.mapNotNull { slot ->
+        findCoveringSlotWindow(slot, nowEpochMillis, zoneId)?.let { slot to it }
+    }
+
 internal fun findCoveringRuleWindow(
     rule: ScheduleRule,
     nowEpochMillis: Long,
     zoneId: ZoneId = ZoneId.systemDefault(),
 ): ActiveNightWindow? {
-    val hits = rule.effectiveTimeSlots.mapNotNull { findCoveringSlotWindow(it, nowEpochMillis, zoneId) }
+    val hits = findCoveringRuleHits(rule, nowEpochMillis, zoneId)
     if (hits.isEmpty()) return null
     return ActiveNightWindow(
-        startEpochMillis = hits.minOf { it.startEpochMillis },
-        endEpochMillis = hits.maxOf { it.endEpochMillis },
+        startEpochMillis = hits.minOf { it.second.startEpochMillis },
+        endEpochMillis = hits.maxOf { it.second.endEpochMillis },
     )
 }
 
@@ -376,13 +386,26 @@ fun evaluateNightMode(
 ): NightWindowStatus {
     val scheduledHits = if (prefs.enabled) {
         prefs.rules.mapNotNull { rule ->
-            if (!rule.enabled) null
-            else findCoveringRuleWindow(rule, nowEpochMillis, zoneId)?.let { rule to it }
+            if (!rule.enabled) {
+                null
+            } else {
+                val slotHits = findCoveringRuleHits(rule, nowEpochMillis, zoneId)
+                if (slotHits.isEmpty()) {
+                    null
+                } else {
+                    val ruleWindow = ActiveNightWindow(
+                        startEpochMillis = slotHits.minOf { it.second.startEpochMillis },
+                        endEpochMillis = slotHits.maxOf { it.second.endEpochMillis },
+                    )
+                    Triple(rule, ruleWindow, slotHits.map { it.first })
+                }
+            }
         }
     } else {
         emptyList()
     }
     val scheduledRules = scheduledHits.map { it.first }
+    val scheduledSlots = scheduledHits.flatMap { it.third }
     val scheduledWindow = if (scheduledHits.isNotEmpty()) {
         ActiveNightWindow(
             startEpochMillis = scheduledHits.minOf { it.second.startEpochMillis },
@@ -407,6 +430,7 @@ fun evaluateNightMode(
                 endEpochMillis = effectiveEnd,
             ),
             activeRules = combinedRules,
+            activeSlots = scheduledSlots,
             allowedUps = mergeAllowedUps(combinedRules),
             allowedFavFolders = mergeAllowedFavFolders(combinedRules),
             allowedCollectedSeasons = mergeAllowedCollectedSeasons(combinedRules),
@@ -426,6 +450,7 @@ fun evaluateNightMode(
         NightWindowStatus.Active(
             window = window,
             activeRules = scheduledRules,
+            activeSlots = scheduledSlots,
             allowedUps = mergeAllowedUps(scheduledRules),
             allowedFavFolders = mergeAllowedFavFolders(scheduledRules),
             allowedCollectedSeasons = mergeAllowedCollectedSeasons(scheduledRules),
@@ -470,6 +495,12 @@ fun formatEpochTime(epochMillis: Long, zoneId: ZoneId = ZoneId.systemDefault()):
     val time = Instant.ofEpochMilli(epochMillis).atZone(zoneId).toLocalTime()
     return "%02d:%02d".format(Locale.US, time.hour, time.minute)
 }
+
+fun formatEpochRange(
+    startEpochMillis: Long,
+    endEpochMillis: Long,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): String = "${formatEpochTime(startEpochMillis, zoneId)}\u2013${formatEpochTime(endEpochMillis, zoneId)}"
 
 private fun toEpochMillis(date: LocalDate, minuteOfDay: Int, zoneId: ZoneId): Long {
     val clamped = minuteOfDay.coerceIn(0, MINUTES_PER_DAY - 1)

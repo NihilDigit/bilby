@@ -95,6 +95,7 @@ import dev.bilby.data.ScheduleRule
 import dev.bilby.data.WhitelistedCollectedSeason
 import dev.bilby.data.WhitelistedFavFolder
 import dev.bilby.data.WhitelistedUp
+import dev.bilby.data.formatEpochRange
 import dev.bilby.data.formatEpochTime
 import dev.bilby.data.formatMinuteOfDay
 import dev.bilby.data.formatNightRange
@@ -224,7 +225,9 @@ private enum class NightModeTab { Ups, Collections, ToView }
 @Composable
 fun NightModeScreen(
     activeRules: List<ScheduleRule>,
+    windowStartEpochMillis: Long? = null,
     windowEndEpochMillis: Long?,
+    activeSlotLabel: String? = null,
     state: NightModeUiState,
     allowedFavFolders: List<WhitelistedFavFolder> = emptyList(),
     allowedCollectedSeasons: List<WhitelistedCollectedSeason> = emptyList(),
@@ -301,13 +304,22 @@ fun NightModeScreen(
     val endFormatted = windowEndEpochMillis?.let { formatEpochTime(it) }
         ?: singleRule?.let { formatMinuteOfDay(it.endMinuteOfDay) }
         ?: ""
+    val windowRangeFormatted = if (windowStartEpochMillis != null && windowEndEpochMillis != null) {
+        formatEpochRange(windowStartEpochMillis, windowEndEpochMillis)
+    } else {
+        singleRule?.let { formatNightRange(it.startMinuteOfDay, it.endMinuteOfDay) }
+    }
     val topSubtitle = when {
         activeRules.size > 1 && endFormatted.isNotEmpty() ->
             stringResource(Res.string.night_mode_multi_active_subtitle, activeRules.size, endFormatted)
         manual && endFormatted.isNotEmpty() ->
             stringResource(Res.string.night_mode_until_subtitle, endFormatted)
-        singleRule != null ->
-            formatNightRange(singleRule.startMinuteOfDay, singleRule.endMinuteOfDay)
+        singleRule != null && windowRangeFormatted != null ->
+            if (!activeSlotLabel.isNullOrBlank()) {
+                "$activeSlotLabel$MetaSeparator$windowRangeFormatted"
+            } else {
+                windowRangeFormatted
+            }
         endFormatted.isNotEmpty() ->
             stringResource(Res.string.night_mode_until_subtitle, endFormatted)
         else -> null

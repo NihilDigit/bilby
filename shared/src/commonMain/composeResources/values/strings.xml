@@ -686,7 +686,7 @@
     <string name="collected_seasons_item_actions">更多操作：%1$s</string>
     <string name="action_open_up_space">前往 UP 主空间</string>
     <string name="profile_customize_title">自定义入口</string>
-    <string name="profile_customize_subtitle">选择要在页面中显示的区块，隐藏后随时可重新开启</string>
+    <string name="profile_customize_subtitle">选择要展开预览的区块，关闭后将以快捷图标显示</string>
     <string name="profile_customize_empty">已隐藏全部区块，可在右上角自定义中重新开启</string>
     <string name="profile_customize_action">自定义</string>
     <string name="fav_folder_create">新建收藏夹</string>

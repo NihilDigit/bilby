@@ -600,7 +600,7 @@
     <string name="collected_seasons_item_actions">More actions for %1$s</string>
     <string name="action_open_up_space">Open creator space</string>
     <string name="profile_customize_title">Customize sections</string>
-    <string name="profile_customize_subtitle">Choose which sections appear here. Hidden sections can be re-enabled anytime.</string>
+    <string name="profile_customize_subtitle">Choose which sections show previews. Turned-off sections stay accessible as shortcuts.</string>
     <string name="profile_customize_empty">All sections are hidden. Re-enable them from Customize above.</string>
     <string name="profile_customize_action">Customize</string>
     <string name="fav_folder_create">New folder</string>
